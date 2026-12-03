@@ -1,0 +1,88 @@
+# IRS figures verified for 2026. Update each January.
+# Sources: IRS Notice 2025-67 (retirement limits), IRS Rev. Proc. 2025-32 (tax brackets).
+
+returns:
+  stocks:
+    conservative: 0.07   # nominal annual, labeled conservative in every output
+    optimistic:   0.10   # nominal annual, labeled optimistic in every output
+  bonds:
+    conservative: 0.03
+    optimistic:   0.05
+  cash_default:   0.045  # used when account has no explicit rate
+
+inflation:
+  default: 0.030         # labeled conservative (higher inflation = harder plan)
+  optimistic: 0.025
+
+raises:
+  default: 0.025         # annual salary growth, before retirement
+
+social_security:
+  haircut: 0.79          # SSA projects ~79% of scheduled benefits if trust fund depleted
+  # haircut is labeled conservative in outputs; full benefit is labeled optimistic
+
+monte_carlo:
+  trials: 1000
+  seed: 42               # fixed seed — same inputs must give same result (rule 9)
+  volatility:
+    stocks_stdev:    0.16
+    bonds_stdev:     0.06
+    inflation_stdev: 0.015
+
+# 2026 IRS contribution limits
+retirement_limits:
+  k401:
+    elective_deferral: 24500       # under 50
+    catchup_50_59_64plus: 8000     # ages 50-59 and 64+; total = 32500
+    catchup_60_63: 11250           # SECURE 2.0 super catch-up ages 60-63; total = 35750
+  ira:
+    contribution: 7500             # under 50
+    catchup_50plus: 1100           # ages 50+; total = 8600
+
+# 2026 Roth IRA income phase-out ranges (MAGI)
+roth_ira_income_limits:
+  single:
+    phase_out_start: 153000
+    phase_out_end:   168000
+  married_filing_jointly:
+    phase_out_start: 242000
+    phase_out_end:   252000
+  head_of_household:
+    phase_out_start: 153000
+    phase_out_end:   168000
+
+# 2026 federal income tax brackets (taxable income after deductions)
+tax_brackets:
+  standard_deduction:
+    single:                 16100
+    married_filing_jointly: 32200
+    head_of_household:      24150
+
+  # Each row: [upper_limit, rate]. Income above the last upper_limit is taxed at that rate.
+  # upper_limit is the top of the bracket (inclusive); null means no ceiling.
+  single:
+    - [12400,  0.10]
+    - [50400,  0.12]
+    - [105700, 0.22]
+    - [201775, 0.24]
+    - [256225, 0.32]
+    - [640600, 0.35]
+    - [null,   0.37]
+
+  married_filing_jointly:
+    - [24800,  0.10]
+    - [100800, 0.12]
+    - [211400, 0.22]
+    - [403550, 0.24]
+    - [512450, 0.32]
+    - [768700, 0.35]
+    - [null,   0.37]
+
+  head_of_household:
+    - [17700,  0.10]
+    - [67450,  0.12]
+    - [105700, 0.22]
+    - [201750, 0.24]
+    - [256200, 0.32]
+    - [640600, 0.35]
+    - [null,   0.37]
