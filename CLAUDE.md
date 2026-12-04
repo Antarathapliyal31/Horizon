@@ -38,7 +38,7 @@ Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY
 1. **Login (Supabase Auth).** The session provides `user_id`.
 2. **Input guardrail (code, with a small LLM classifier where needed).** Runs on every message. Detects prompt injection, removes sensitive data such as account numbers, catches out-of-scope requests, and detects serious financial distress.
 3. **Support route.** If distress is detected: a short, kind reply, pointers to real help such as nonprofit credit counseling, and an offer of a human advisor. If there are any signs of self-harm, include the 988 Suicide & Crisis Lifeline. No projections are run.
-4. **Intake check (code).** Loads the profile, finds missing required fields, asks one question at a time, validates and saves each answer, then checks again. Loops back to the user until complete. Then runs cross-field rules. Also handles profile updates from chat.
+4. **Intake check (code).** Loads the profile. New customers fill in a short step-by-step form (wizard), one page at a time; each page is validated and saved before the next. Returning customers see only the missing boxes. Then runs cross-field rules. Also handles profile updates from chat.
 5. **Advisor agent (LLM).** Reads the question, chat history, and compliance feedback on a retry. Picks tools and writes the answer in a fixed format.
 6. **Finance tools (code).** All math lives here.
 7. **Compliance agent (code and LLM).** Pass, retry with feedback (max 2), or send to the safe fallback.
@@ -84,12 +84,14 @@ Rule: when a house goal exists, any rent expense ends automatically in the purch
 
 ## Intake check
 
-- Fixed question order: ages → incomes → accounts → contributions → expenses → goals → retirement spending goal → risk tolerance.
-- Loop: check all required fields → ask the first missing one → validate → save → check again. Ask one question at a time.
-- Free text such as "about 185k" may be turned into a number by the LLM, but code makes the final yes or no.
-- Invalid answer: explain why in one sentence and ask again. Nothing is saved until it passes.
-- Risk tolerance question: "If your investments dropped 25% in a year, would you sell, hold, or buy more?"
-- New customers start with an empty profile and go through the same loop. Returning customers load their profile and are asked only about gaps.
+- New customers: a step-by-step form (wizard) right after sign-up. Chat unlocks once the profile is saved. Typed boxes (text, whole number, money, percent, dropdown), so no free-text parsing.
+- Pages, in order: About you (name, age, salary, retirement age, then who the plan is for: just me / me and my partner) → Your partner (only if married) → Savings (cash, brokerage, 401(k), Roth) → 401(k) contributions (only if the first member has income) → Spending (monthly rent, other yearly spending) → Retirement goals (yearly retirement spending in today's dollars, risk tolerance, % of surplus saved). Marital status is never the first question.
+- Next: every box on the page is checked with the SAME Pydantic field rules as `models/profile.py`, plus the cross-field rules. Any wrong box gets a one-sentence message under it, the boxes keep what was typed, and nothing is saved. A valid page is saved as a draft. Back shows an earlier page with its saved answers; pages not reached yet can't be opened or submitted.
+- Switching to "Just me" drops the partner answers. Editing an earlier page walks forward through the following pages, pre-filled.
+- Risk tolerance question: "If your investments dropped 25% in a year, what would you do?" Sell / Hold / Buy more → conservative / balanced / aggressive.
+- Returning customers with gaps (retirement spending goal, risk tolerance) see one small page with only the missing boxes.
+- Implementation (step 7): `horizon/intake/` — `fields.py` (pages and fields, each with an input type and its Pydantic rule; `build_profile`), `wizard.py` (pure logic: `next_step`, `view_page`, `submit_page`; returns a `PageView` for the UI and a `SaveAction`), `service.py` (`current()`, `back()`, `submit(page_id, values)`; reads via `horizon/db/reader.py` as the user, writes via `writer.save_draft` / `writer.save_profile`). The UI (step 12) only draws what `PageView` describes; it never decides what is valid.
+- Half-finished intake is stored as `{"draft": {"answers": {...}}}` in `households.profile` (validated by `IntakeDraft`) so users resume at the first unfinished page. Goals are added later from chat, not in intake.
 
 When the profile is complete, run cross-field rules. These are warnings, not blocks:
 
@@ -110,6 +112,8 @@ Example: "I got a raise, I make $200K now."
 3. Ask the user to confirm: "Update income from $185,000 to $200,000?"
 4. Save, and record old and new values in `profile_changes` and `audit_log`.
 5. Run the intake check again.
+
+Implementation: `horizon/intake/updates.py`. The LLM proposes one operation: `{"op": "set", "path": "members.Sam.annual_income", "value": 200000}`, `{"op": "add_goal", ...}` or `{"op": "add_expense", ...}`. `propose_update()` checks the path allowlist (`SETTABLE`), checks every number appears in the user's message, validates the whole profile, and returns a confirmation. `apply_update()` saves only after the user confirms in the UI.
 
 ## Finance tools
 

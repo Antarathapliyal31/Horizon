@@ -84,25 +84,14 @@ class AuditLogInput(TypedDict, total=False):
 # Public functions
 # ---------------------------------------------------------------------------
 
-def save_profile(
-    user_id: str,
-    profile: HouseholdProfile,
-    changes: list[ProfileChangeInput],
-    source: str,
-) -> None:
+def _save_household_json(user_id: str, profile_json: str,
+                         changes: list[ProfileChangeInput], source: str) -> None:
     """
-    Save the household and append profile_change rows in one transaction.
+    Write households.profile and append profile_change rows in ONE transaction.
 
     Uses UPDATE-then-INSERT instead of an upsert: ON CONFLICT DO UPDATE needs
     SELECT on the profile column, which horizon_writer deliberately lacks.
     """
-    _validate_user_id(user_id)
-    _validate_source(source)
-    if not isinstance(profile, HouseholdProfile):
-        raise TypeError("profile must be a validated HouseholdProfile instance")
-
-    profile_json = profile.model_dump_json()
-
     with psycopg.connect(_dsn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -143,6 +132,40 @@ def save_profile(
                     ],
                 )
         # Commits on clean exit; rolls back on any exception.
+
+
+def save_profile(
+    user_id: str,
+    profile: HouseholdProfile,
+    changes: list[ProfileChangeInput],
+    source: str,
+) -> None:
+    """Save a complete, validated HouseholdProfile (plus its change rows)."""
+    _validate_user_id(user_id)
+    _validate_source(source)
+    if not isinstance(profile, HouseholdProfile):
+        raise TypeError("profile must be a validated HouseholdProfile instance")
+    _save_household_json(user_id, profile.model_dump_json(), changes, source)
+
+
+def save_draft(
+    user_id: str,
+    draft: "IntakeDraft",
+    changes: list[ProfileChangeInput],
+    source: str = "intake",
+) -> None:
+    """
+    Save a half-finished intake so the user can resume later.
+    Only accepts a validated IntakeDraft (every answer re-checked by Pydantic).
+    Stored as {"draft": {"answers": {...}}} in households.profile.
+    """
+    from horizon.intake.draft import IntakeDraft   # local import avoids a cycle
+
+    _validate_user_id(user_id)
+    _validate_source(source)
+    if not isinstance(draft, IntakeDraft):
+        raise TypeError("draft must be a validated IntakeDraft instance")
+    _save_household_json(user_id, json.dumps(draft.to_stored_json()), changes, source)
 
 
 def write_audit_log(user_id: str, entry: AuditLogInput) -> str:
