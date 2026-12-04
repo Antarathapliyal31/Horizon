@@ -47,6 +47,10 @@ def _engines():
     nlp = NlpEngineProvider(nlp_configuration={
         "nlp_engine_name": "spacy",
         "models": [{"lang_code": "en", "model_name": "en_core_web_sm"}],
+        # spaCy labels we never mask; ignoring them also silences "not mapped" warnings.
+        "ner_model_configuration": {"labels_to_ignore": [
+            "MONEY", "CARDINAL", "ORDINAL", "PERCENT", "QUANTITY", "DATE", "TIME",
+            "ORG", "PRODUCT", "EVENT", "WORK_OF_ART", "LAW", "LANGUAGE", "FAC", "NORP"]},
     }).create_engine()
     analyzer = AnalyzerEngine(nlp_engine=nlp, supported_languages=["en"])
     # Presidio skips some SSN-shaped numbers it considers invalid (e.g. 123-45-6789).

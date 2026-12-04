@@ -1,0 +1,275 @@
+"""
+agent/graph.py — one chat turn as a LangGraph graph.
+
+  guardrail ──(crisis / hardship / out of scope / invalid / unavailable)──────────────┐
+     │ advisor                                                                        │
+  load_context ──(profile not complete: finish the form first)───────────────────────┤
+     │                                                                                │
+  plan  (LLM call 1: write the plan JSON)   ──(update only: Confirm / couple: "who?")─┤
+     │                                                                                │
+  run_tools  (code) ◄──────────────┐                                                  │
+     │                             │ request_more_tools (once)                        │
+  compose  (LLM call 2, maybe 3) ──┘                                                  │
+     │                                                                                │
+  assemble  (code adds assumptions + disclaimer)      [step 10: compliance goes here] │
+     │                                                                                │
+  finish  (save the masked question and the answer to `messages`) ◄──────────────────┘
+
+Rules this file enforces:
+- user_id comes from the caller's auth session (rule 4); nothing here reads it from text.
+- The profile is loaded by code with the user's session (RLS) and passed to tools (rule 2).
+- Only the masked text from the guardrail is used after the guardrail.
+- writer.save_profile is never reachable from the LLM: a proposed update is returned as
+  `pending_update`, and the UI calls apply_update() only after the user clicks Confirm (rule 15).
+- Any LLM or tool failure ends in a safe fallback message (fail closed).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from pydantic import ValidationError
+
+from agent.compose import assemble, compose
+from agent.llm import JsonCaller, LLMError
+from agent.overrides import check_overrides
+from agent.plan import household_brief, make_plan
+from agent.runner import llm_view, merged_assumptions, run_tools
+from horizon.guardrail.guardrail import check_message
+from horizon.intake import wizard
+from horizon.intake.updates import SETTABLE, UpdateRejected, propose_update
+
+HISTORY_LIMIT = 10          # last 5 exchanges
+FALLBACK_REPLY = ("Sorry, I couldn't put together a reliable answer just now. Please try again "
+                  "in a moment, or I can connect you with a human advisor.")
+FINISH_PROFILE_REPLY = ("Let's finish your profile first, so I can give you answers based on "
+                        "your real numbers.")
+CLARIFY_PREFIX = "Just to check: is that for "
+
+
+def which_member_question(profile) -> str:
+    """Written by code, not the LLM, so it's always the same and easy to spot in history."""
+    a, b = (m.name for m in profile.members)
+    return f"{CLARIFY_PREFIX}{a} or {b}?"
+
+
+def statement_text(history: list[dict], text: str) -> str:
+    """The user's words that numbers are checked against (rule 3).
+    Normally just the latest message. If Horizon's last message was the
+    "Just to check: is that for ...?" question, the user's answer and their
+    message before it count as one statement."""
+    if (len(history) >= 2 and history[-1].get("role") == "assistant"
+            and str(history[-1].get("content", "")).startswith(CLARIFY_PREFIX)
+            and history[-2].get("role") == "user"):
+        return f"{history[-2]['content']}\n{text}"
+    return text
+
+
+@dataclass
+class Deps:
+    """Everything the graph needs from outside. Tests pass fakes."""
+    call_llm: JsonCaller                                   # Sonnet, structured outputs
+    load_stored: Callable[[str], dict]                     # households.profile via RLS
+    load_history: Callable[[str, str, int], list[dict]]    # messages via RLS
+    save_message: Optional[Callable[..., Any]] = None      # writer.write_message
+    classify: Optional[Callable] = None                    # guardrail classifier (Haiku)
+    current_year: Optional[int] = None
+
+
+class TurnState(TypedDict, total=False):
+    user_id: str
+    thread_id: str
+    message: str
+    clean_text: str
+    route: str
+    guardrail_audit: dict
+    pii_notice: Optional[str]
+    profile: Any
+    history: list
+    plan: dict
+    overrides: Any
+    notes: list
+    requested_tools: list
+    tool_results: dict
+    more_tools_used: bool
+    sections: dict
+    answer: str
+    pending_update: Any
+    compliance_feedback: Optional[str]
+    retries: int
+    llm_calls: int
+    error: Optional[str]
+    save_error: Optional[str]
+
+
+def build_graph(deps: Deps):
+    year = deps.current_year or datetime.now(timezone.utc).year
+
+    def fail(state: TurnState, err: Exception) -> dict:
+        return {"route": "error", "answer": FALLBACK_REPLY,
+                "error": f"{type(err).__name__}: {str(err)[:200]}"}
+
+    # --- nodes ---------------------------------------------------------------
+
+    def guardrail(state: TurnState) -> dict:
+        kwargs = {"classify": deps.classify} if deps.classify else {}
+        g = check_message(state["message"], **kwargs)
+        out = {"route": g.route, "clean_text": g.clean_text, "guardrail_audit": g.audit,
+               "pii_notice": g.pii_notice, "llm_calls": 0, "notes": [], "tool_results": {},
+               "retries": 0}
+        if g.route != "advisor":
+            out["answer"] = g.reply
+        return out
+
+    def load_context(state: TurnState) -> dict:
+        step = wizard.next_step(deps.load_stored(state["user_id"]), year)
+        if step.status != "complete":
+            return {"route": "intake", "answer": FINISH_PROFILE_REPLY}
+        history = deps.load_history(state["user_id"], state["thread_id"], HISTORY_LIMIT)
+        return {"profile": step.profile, "history": history}
+
+    def plan(state: TurnState) -> dict:
+        profile, text = state["profile"], state["clean_text"]
+        try:
+            p = make_plan(deps.call_llm, text, state["history"], profile, list(SETTABLE))
+        except (LLMError, ValidationError) as e:
+            return fail(state, e)
+        # A couple said "I"/"my" and Sonnet can't tell who: code asks, nothing else runs.
+        # (For a single person "I" is always the only member, so the flag is ignored.)
+        if p.ask_which_member and len(profile.members) == 2:
+            return {"plan": p.model_dump(), "answer": which_member_question(profile),
+                    "llm_calls": state["llm_calls"] + 1}
+        said = statement_text(state["history"], text)
+        notes = list(state.get("notes", []))
+        overrides, override_notes = check_overrides(p.what_if, said, profile)
+        notes += override_notes
+        tools = list(p.tools)
+        if overrides is not None and "what_if" not in tools:
+            tools.append("what_if")
+
+        out = {"plan": p.model_dump(), "overrides": overrides, "requested_tools": tools,
+               "llm_calls": state["llm_calls"] + 1}
+        if p.proposed_update:
+            try:
+                proposal = propose_update(profile, p.proposed_update, said, year)
+                out["pending_update"] = proposal
+                notes.append("This profile change is waiting for the user to click Confirm, "
+                             f"and the numbers below don't include it yet: {proposal.confirmation}")
+            except UpdateRejected as e:
+                notes.append(str(e))
+        out["notes"] = notes
+        if not tools and out.get("pending_update") is not None:
+            out["answer"] = out["pending_update"].confirmation     # no LLM call needed
+        return out
+
+    def run(state: TurnState) -> dict:
+        try:
+            results, notes = run_tools(state["profile"], state.get("requested_tools", []), year,
+                                       state.get("overrides"), state.get("tool_results", {}))
+        except (ValueError, ValidationError) as e:
+            return fail(state, e)
+        return {"tool_results": {**state.get("tool_results", {}), **results},
+                "notes": state.get("notes", []) + notes}
+
+    def write(state: TurnState) -> dict:
+        try:
+            r = compose(deps.call_llm, state["clean_text"], state["history"],
+                        household_brief(state["profile"]), llm_view(state["tool_results"]),
+                        state.get("notes", []), allow_more_tools=not state.get("more_tools_used"),
+                        compliance_feedback=state.get("compliance_feedback"))
+        except (LLMError, ValidationError) as e:
+            return fail(state, e)
+        calls = state["llm_calls"] + 1
+        if r.kind == "more_tools":
+            return {"more_tools_used": True, "requested_tools": r.tools, "llm_calls": calls}
+        return {"sections": r.sections, "llm_calls": calls}
+
+    def build_answer(state: TurnState) -> dict:
+        ran = [k for k in state["tool_results"] if k != "levers"]
+        text = assemble(state["sections"], merged_assumptions(state["tool_results"]), ran)
+        if state.get("pii_notice"):
+            text += "\n\n" + state["pii_notice"]
+        return {"answer": text}
+
+    def finish(state: TurnState) -> dict:
+        if deps.save_message is None or state.get("route") == "invalid":
+            return {}
+        try:   # only the masked text is ever stored
+            deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
+                              role="user", content=state["clean_text"])
+            deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
+                              role="assistant", content=state["answer"])
+        except Exception as e:      # the user still gets the answer
+            return {"save_error": type(e).__name__}
+        return {}
+
+    # --- edges ---------------------------------------------------------------
+
+    def after_guardrail(state: TurnState) -> str:
+        return "load_context" if state["route"] == "advisor" else "finish"
+
+    def after_load(state: TurnState) -> str:
+        return "plan" if state.get("route") == "advisor" else "finish"
+
+    def after_plan(state: TurnState) -> str:
+        if state.get("answer"):
+            return "finish"
+        return "run_tools" if state.get("requested_tools") else "compose"
+
+    def after_compose(state: TurnState) -> str:
+        if state.get("route") == "error":
+            return "finish"
+        return "assemble" if state.get("sections") else "run_tools"
+
+    g = StateGraph(TurnState)
+    g.add_node("guardrail", guardrail)
+    g.add_node("load_context", load_context)
+    g.add_node("plan", plan)
+    g.add_node("run_tools", run)
+    g.add_node("compose", write)
+    g.add_node("assemble", build_answer)
+    g.add_node("finish", finish)
+    g.add_edge(START, "guardrail")
+    g.add_conditional_edges("guardrail", after_guardrail, ["load_context", "finish"])
+    g.add_conditional_edges("load_context", after_load, ["plan", "finish"])
+    g.add_conditional_edges("plan", after_plan, ["run_tools", "compose", "finish"])
+    g.add_conditional_edges("run_tools", lambda s: "finish" if s.get("route") == "error"
+                            else "compose", ["compose", "finish"])
+    g.add_conditional_edges("compose", after_compose, ["assemble", "run_tools", "finish"])
+    g.add_edge("assemble", "finish")
+    g.add_edge("finish", END)
+    return g.compile()
+
+
+def run_turn(deps: Deps, user_id: str, thread_id: str, message: str) -> dict:
+    """One chat turn. user_id MUST come from the authenticated session."""
+    state = build_graph(deps).invoke(
+        {"user_id": user_id, "thread_id": thread_id, "message": message})
+    return {
+        "answer": state.get("answer", FALLBACK_REPLY),
+        "route": state.get("route"),
+        "tool_results": state.get("tool_results", {}),      # full results, for the dashboard
+        "pending_update": state.get("pending_update"),      # UI shows Confirm; see apply_update
+        "plan": state.get("plan"),
+        "notes": state.get("notes", []),
+        "llm_calls": state.get("llm_calls", 0),
+        "guardrail_audit": state.get("guardrail_audit", {}),
+        "error": state.get("error"),
+        "save_error": state.get("save_error"),
+    }
+
+
+def real_deps(supabase_client, current_year: Optional[int] = None) -> Deps:
+    """Wire the graph to Supabase (reads as the user, RLS) and the writer role."""
+    from agent.llm import anthropic_json_caller
+    from horizon.db import writer
+    from horizon.db.reader import load_household_json, load_recent_messages
+    return Deps(
+        call_llm=anthropic_json_caller(),
+        load_stored=lambda uid: load_household_json(supabase_client, uid),
+        load_history=lambda uid, tid, n: load_recent_messages(supabase_client, uid, tid, n),
+        save_message=writer.write_message,
+        current_year=current_year,
+    )

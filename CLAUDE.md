@@ -31,7 +31,7 @@ Horizon is an AI financial guide for households. A logged-in user asks questions
 - Langfuse for tracing
 - pytest for tests
 
-Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, optional `HORIZON_CLASSIFIER_MODEL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
+Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, optional `HORIZON_CLASSIFIER_MODEL` and `HORIZON_ADVISOR_MODEL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
 
 ## Architecture flow
 
@@ -137,28 +137,24 @@ All tools are pure Python functions in `tools/`, unit-tested, with no LLM inside
    - Direct Roth IRA: whether the user is under the income limit (from config).
    - Backdoor Roth: when the user is over the limit. Explain that the benefit is tax-free growth. Mention the pro-rata rule as a caution.
    - Every output ends with: "Consult a tax professional for your situation."
-7. **what\_if:** reruns a tool with validated overrides: retirement spending, retirement age, Social Security claim age, surplus saved %, stocks/bonds mix, inflation.
+7. **what\_if** (`tools/what_if.py`): reruns retirement_projection and monte_carlo with validated overrides (retirement spending, retirement age, Social Security claim age, surplus saved %, stocks/bonds mix, inflation) on a copy of the profile, and returns before vs after. The saved profile is never changed.
 8. **update\_profile:** follows the profile update rules above.
 
 ## Advisor agent (LLM)
 
-- Inputs: the user question, chat history (summarized when long), a profile summary with only the needed fields, and `compliance_feedback` on a retry.
-- User text is wrapped in tags and treated as data, never as instructions.
-- Tool arguments hold only validated overrides; `user_id` is injected by code.
-- Question to tool mapping:
-  - "How long will our money last?" → `monte_carlo`
-  - "Can we afford X by year Y?" → `cash_flow`
-  - "What's our net worth?" → `balance_sheet`
-  - "Is our plan missing anything?" → `plan_checker`
-  - "How can we lower our taxes?" → `tax_strategies`
-  - "What if we spend $55K instead?" → `what_if`
-  - "Generate our plan" → balance\_sheet, cash\_flow, retirement\_projection, monte\_carlo, plan\_checker, tax\_strategies, in that order
-- Answer format, always in this order:
-  1. Direct answer
-  2. What it means in plain words
-  3. Assumptions used, each labeled conservative or optimistic
-  4. What the user can change, with numbers from `what_if`
-  5. Warnings from `plan_checker`, then the disclaimer
+Design: **plan, run, write**, with one optional extra round of tools. The LLM decides; code does the work. At most 3 Sonnet calls per question (`claude-sonnet-5-5`, overridable with `HORIZON_ADVISOR_MODEL`; no `temperature`, current models reject it). Every call uses **structured outputs**: a JSON schema sent in `output_config.format`, so the API constrains generation and Sonnet can only produce our fields, our enum values (e.g. the 7 tool names) and the right types. Pydantic checks the result again. (Sonnet 5.5 rejects forced `tool_choice`, so we don't use tools for this.) Refusal, cut-off or invalid JSON → safe fallback. Implementation: `agent/`.
+
+1. **Plan (LLM call 1, `agent/plan.py`):** Sonnet writes the plan JSON (`PLAN_SCHEMA`): `tools` (from the fixed list of 7), `what_if` (a list of `{field, value, member}` with numbers the user wrote; a list rather than optional fields because the API limits optional fields to 24 per schema), `proposed_update` (empty, or one lasting change like "I make 200K now"). It sees only the masked question, the last 10 chat messages, and a household brief with names and structure, no balances (rule 11).
+2. **Check (code):** tool names validated by Pydantic, deduplicated and put in a fixed order. `agent/overrides.py`: every what-if number must appear in the user's latest message (a number Sonnet worked out, like "2 years later" → 62, is dropped with a note asking for the exact value), members must exist, and the changed profile copy must pass Pydantic. `proposed_update` goes to `propose_update()` from step 7.
+3. **Run (code, `agent/runner.py`):** runs the tools once each, in fixed order, on the profile loaded by code. `monte_carlo` always brings `retirement_projection`. Whenever a projection runs, the 3 standard levers run too (`tools/what_if.py: standard_levers`): spend 10% less, retire 2 years later, claim Social Security at 70, each a Monte Carlo rerun (~0.4 s). The 10% and the 2 years are computed in code.
+4. **Write (LLM call 2, `agent/compose.py`):** Sonnet gets the compact tool results (no big arrays; numbers rounded; shares as "59.6%"; strings escaped) and replies with `action`: `write_answer` (sections) or, once only, `request_more_tools`. After an extra round the schema only allows `write_answer` (call 3).
+5. **Assemble (code):** fixed format: direct answer → what it means → **Assumptions** (from the tool outputs, by code) → what you can change → things to watch → disclaimer (by code; plus "Consult a tax professional for your situation." when tax_strategies ran).
+
+- Question to tool examples: "How long will our money last?" → monte_carlo (+ retirement_projection); "Can we afford X by year Y?" → cash_flow; "What's our net worth?" → balance_sheet; "Is our plan missing anything?" → plan_checker; "How can we lower our taxes?" → tax_strategies; "What if we spend $55K instead?" → what_if; "Generate our plan" → balance_sheet, cash_flow, retirement_projection, monte_carlo, plan_checker, tax_strategies.
+- **Profile updates from chat:** a proposed update is returned as `pending_update` with its confirmation sentence. If it is the only thing in the plan, the confirmation is the answer and no second LLM call is made. The UI shows Confirm; only then app code calls `apply_update()` with `user_id` from the session. The graph never saves a profile (rule 15).
+- **Who is "I":** for a single person, "I/me/my" is always the only member, never asked. For a couple, when the user says "I/my" about something that belongs to one person (income, bonus, age, retirement age, Social Security) without naming who, the plan JSON sets `ask_which_member` and **code** asks: "Just to check: is that for Sam or Riya?" (fixed text, no extra LLM call). On the next turn, if Horizon's last message was that question, the user's answer and the message before it count as one statement for the number checks (rule 3), so "I make $200K now" + "Sam's" proposes Sam's update.
+- Failures (LLM error, invalid form, tool error) give a safe fallback message with a human advisor offer.
+- This is deliberately a bounded workflow with LLM decisions, not a free tool loop: the same question runs the same tools in the same order, which is how answers stay consistent.
 
 ## Compliance agent (code and LLM)
 
@@ -189,7 +185,9 @@ Every decision is written to `audit_log`.
 
 ## Graph state (LangGraph)
 
-`messages`, `user_id`, `thread_id`, `profile`, `missing_fields`, `warnings`, `tool_results`, `draft_answer`, `compliance_feedback`, `retries`, `decision`. Load the thread's recent rows from the `messages` table into state at the start of each turn (summarize when long), so follow-ups like "what if we spend $55K instead?" work. No Postgres checkpointer.
+`agent/graph.py`, one graph per chat turn: guardrail → load_context → plan → run_tools ⇄ compose (one extra round at most) → assemble → finish. Conditional edges: guardrail routes (crisis, hardship, out of scope, invalid, unavailable go straight to finish); incomplete profile → "finish your profile first"; update-only plan → confirmation; errors → fallback. Step 10 adds compliance between assemble and finish, with the retry loop back to compose.
+
+State: `user_id`, `thread_id`, `message`, `clean_text` (masked), `route`, `guardrail_audit`, `pii_notice`, `profile`, `history`, `plan`, `overrides`, `notes`, `requested_tools`, `tool_results`, `more_tools_used`, `sections`, `answer`, `pending_update`, `compliance_feedback`, `retries`, `llm_calls`, `error`. Each turn loads the last 10 rows of the thread from the `messages` table (no summarizing; a next step) and, at the end, saves the masked question and the answer through `writer.write_message`. No Postgres checkpointer. `run_turn(deps, user_id, thread_id, message)` is what the UI calls; `real_deps(supabase_client)` wires Supabase and the writer.
 
 ## Input guardrail and support route
 
