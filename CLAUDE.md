@@ -31,13 +31,13 @@ Horizon is an AI financial guide for households. A logged-in user asks questions
 - Langfuse for tracing
 - pytest for tests
 
-Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
+Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, optional `HORIZON_CLASSIFIER_MODEL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
 
 ## Architecture flow
 
 1. **Login (Supabase Auth).** The session provides `user_id`.
-2. **Input guardrail (code, with a small LLM classifier where needed).** Runs on every message. Detects prompt injection, removes sensitive data such as account numbers, catches out-of-scope requests, and detects serious financial distress.
-3. **Support route.** If distress is detected: a short, kind reply, pointers to real help such as nonprofit credit counseling, and an offer of a human advisor. If there are any signs of self-harm, include the 988 Suicide & Crisis Lifeline. No projections are run.
+2. **Input guardrail (code, plus one small Haiku classifier).** Runs on every message. Masks sensitive numbers with Presidio, escapes and wraps untrusted text against prompt injection, catches out-of-scope requests, and detects financial hardship or crisis.
+3. **Support route.** Crisis: a caring fixed reply with 911 and 988, nothing else. Financial hardship: a kind fixed reply with NFCC and 211, a human advisor offer, and an offer to keep planning. No projections are run.
 4. **Intake check (code).** Loads the profile. New customers fill in a short step-by-step form (wizard), one page at a time; each page is validated and saved before the next. Returning customers see only the missing boxes. Then runs cross-field rules. Also handles profile updates from chat.
 5. **Advisor agent (LLM).** Reads the question, chat history, and compliance feedback on a retry. Picks tools and writes the answer in a fixed format.
 6. **Finance tools (code).** All math lives here.
@@ -193,11 +193,20 @@ Every decision is written to `audit_log`.
 
 ## Input guardrail and support route
 
-- Runs on every message, before intake.
-- Prompt injection: block, and log to `audit_log`.
-- Sensitive data: strip account and card numbers before anything reaches the LLM or the logs.
-- Out of scope (for example "which stock should I buy?"): explain briefly what the guide can help with.
-- Serious financial distress: support route with a kind reply, pointers to nonprofit credit counseling, and a human advisor offer. If there are signs of self-harm, include the 988 Suicide & Crisis Lifeline. No projections.
+Runs on every chat message, before the advisor. Implementation (step 8): `horizon/guardrail/`.
+
+1. **Length (code):** empty or over 2,000 characters gets a fixed reply. No LLM call.
+2. **Mask PII (Presidio, code), first, before anything else sees the text:** SSN, ITIN, card, bank account, IBAN, passport, driver's license, email and phone become `[REDACTED]`. Names, dates, ages and dollar amounts are NOT masked. Score threshold 0.4, plus an extra `123-45-6789` SSN pattern. Only the masked text (`clean_text`) is used afterwards: classifier, advisor, Langfuse, `audit_log`, `messages`. The user gets a one-line notice not to share such numbers. Setup: `pip install presidio-analyzer presidio-anonymizer` and `python -m spacy download en_core_web_sm`.
+3. **Crisis backup list (code):** explicit phrases ("kill myself", "end my life", ...) go straight to the crisis reply and skip the LLM, so they work even if the classifier is down. "Suicide clause" in an insurance question is left to the classifier.
+4. **Classifier (one Haiku call, `claude-haiku-5-5`, overridable with `HORIZON_CLASSIFIER_MODEL`):** forced `classify` tool with fixed lists (enums), output validated with Pydantic (no `temperature`: this model rejects it): `scope` (in_scope | out_of_scope + reason: individual_investment | legal_or_tax_filing | insurance_product | not_finance) and `distress` (none | financial_hardship | crisis). If unsure, crisis. Any error or invalid output: "please try again" (fail closed); the error name and message go to the audit log.
+5. **Route, highest priority first:**
+   - crisis: fixed caring reply with 911 (immediate danger) and 988 (call or text). No financial advice, no projections.
+   - financial_hardship: fixed reply with NFCC (800-388-2227, nfcc.org) and 211 (call 211 or 211.org), a human advisor offer, and an offer to keep planning.
+   - out_of_scope: fixed redirect for that reason. General tax strategies stay in scope; filing and legal advice do not.
+   - otherwise: `advisor` with the masked text.
+- All replies on these routes are fixed text (`responses.py`), so they are the same every time.
+- **Prompt injection (code, no detection model):** every untrusted string (chat message, chat history, profile strings such as names and expense names) is escaped (`&` first, then `<` and `>`) and wrapped in an XML tag (`escape.py`: `wrap_untrusted`, `escape_strings`) before it goes into any prompt. This lowers the risk; the real protection is that an injection can't do much (rules 2, 4, 15, confirm-before-save). Injection attempts are classified as out_of_scope / not_finance.
+- `GuardrailResult.audit` (route, redaction types, crisis-phrase hit, classification, classifier model, error) is what goes to `audit_log`; it never contains the original text or masked values.
 
 ## Observability
 
