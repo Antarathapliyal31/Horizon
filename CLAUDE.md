@@ -1,0 +1,244 @@
+# CLAUDE.md – Horizon
+
+Horizon is an AI financial guide for households. A logged-in user asks questions like "If we spend $60K a year in retirement, how long will our money last?" or asks for a full plan. The app answers with numbers from tested code, explains them in plain language, lists every assumption, flags gaps in the plan, and runs every answer through a compliance check before the user sees it. It is a demo for an in-person interview on Monday, Dec 7, 2026, so it must work reliably end to end on a laptop.
+
+## Non-negotiable rules
+
+1. The LLM never does math. Every number shown to the user comes from a Python tool.
+2. Tools read profile data directly from Supabase using the logged-in user's ID. The LLM only chooses which tool to call and passes what-if overrides the user actually stated.
+3. Every what-if override is validated in code and must appear in the user's own message.
+4. The user ID always comes from the auth session, never from chat text or LLM output.
+5. Row-level security is enabled on every table, with policies that allow only rows where `user_id = auth.uid()`.
+6. Never use the Supabase service role key in user-facing code. It bypasses RLS.
+7. Invalid values are never saved. Every write goes through Pydantic models.
+8. Assumptions (inflation, returns, Social Security haircut, IRS limits, tax brackets, income limits) live in `config/assumptions.yaml`, are never hardcoded, and are always shown to the user. Verify IRS figures for the current year before using them.
+9. Monte Carlo uses a fixed random seed, so the same inputs always give the same result.
+10. No specific stock or fund picks, no guaranteed returns, and tax guidance stays general.
+11. Send the LLM only the fields a question needs. Never send account numbers.
+12. Rent always ends in the year a house is purchased. Rent and mortgage are never counted together.
+13. Never commit without asking Antara first. Never add Claude attribution (no Co-Authored-By lines or Claude session lines) to commit messages.
+14. Every new table migration must run `revoke all on public.<table> from anon, authenticated;` before the `grant` line. Supabase's "grant API access automatically" setting adds broad privileges at table creation; the explicit revoke is the only reliable way to strip them down before granting exactly what is needed.
+15. `horizon/db/writer.py` is not an LLM tool and must never be registered with the advisor agent. The LLM may only propose profile changes; app code validates them, the user confirms in the UI, then app code calls `save_profile()` (and the other writer functions) with `user_id` taken from the authenticated session — never from chat text or LLM output.
+
+## Stack
+
+- Python 3.11+
+- LangGraph for the agent graph; Anthropic API (Claude) for both LLM agents
+- Supabase: Postgres, Auth (email and password, two-factor turned on in settings), row-level security
+- Pydantic for validation
+- numpy for Monte Carlo
+- Streamlit for the UI
+- Langfuse for tracing
+- pytest for tests
+
+Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`. The app calls Supabase with the publishable key plus the logged-in user's session token, so RLS applies to every query.
+
+## Architecture flow
+
+1. **Login (Supabase Auth).** The session provides `user_id`.
+2. **Input guardrail (code, with a small LLM classifier where needed).** Runs on every message. Detects prompt injection, removes sensitive data such as account numbers, catches out-of-scope requests, and detects serious financial distress.
+3. **Support route.** If distress is detected: a short, kind reply, pointers to real help such as nonprofit credit counseling, and an offer of a human advisor. If there are any signs of self-harm, include the 988 Suicide & Crisis Lifeline. No projections are run.
+4. **Intake check (code).** Loads the profile, finds missing required fields, asks one question at a time, validates and saves each answer, then checks again. Loops back to the user until complete. Then runs cross-field rules. Also handles profile updates from chat.
+5. **Advisor agent (LLM).** Reads the question, chat history, and compliance feedback on a retry. Picks tools and writes the answer in a fixed format.
+6. **Finance tools (code).** All math lives here.
+7. **Compliance agent (code and LLM).** Pass, retry with feedback (max 2), or send to the safe fallback.
+8. **Safe fallback.** Trim and recheck, or a safe message with a human handoff.
+9. **Answer to the user.**
+10. **Audit log and Langfuse traces** on every step.
+
+## Data model (Supabase)
+
+Every table has `user_id uuid references auth.users` and RLS enabled.
+
+- `households`: `id`, `user_id`, `profile jsonb`, `updated_at`
+- `audit_log`: `id`, `user_id`, `created_at`, `question`, `guardrail_result`, `tools_called jsonb` (name, inputs, outputs), `compliance_decision`, `compliance_feedback`, `retries`, `final_answer`. Insert and select only; no update or delete policies.
+- `profile_changes`: `id`, `user_id`, `field`, `old_value`, `new_value`, `confirmed_at`
+- Chat history: LangGraph Postgres checkpointer on Supabase, one thread per conversation, scoped to the user.
+
+RLS policy pattern:
+
+```sql
+alter table households enable row level security;
+create policy "own rows" on households
+  for all using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+```
+
+RLS turned on with no policy blocks everyone, including the owner, so every table needs its policy. Test it by logging in as two users and confirming each sees only their own rows.
+
+## Profile schema (Pydantic)
+
+- **Members:** name, age (18–100), annual income (≥ 0), bonus, retirement age (later than current age, ≤ 80), Social Security estimate at full retirement age, claim age (62–70), plan end age (default 95)
+- **Marital status**
+- **Accounts:** name, type (`cash` | `non_qualified` | `qualified` | `roth`), owner, balance (≥ 0), rate for cash accounts (0–20%), holdings as stocks / bonds / cash percentages that sum to 100, or `null` if unknown
+- **Contributions:** account, employee % of salary (0–100), employer match % and cap
+- **Expenses:** name, yearly amount, start year, end year (end ≥ start)
+- **Goals:** name (house, car, and so on), target year, amount, down payment %, mortgage rate and term where relevant
+- **Retirement spending goal** in today's dollars
+- **Risk tolerance:** `conservative` | `balanced` | `aggressive`
+- **Surplus saved before retirement:** % (0–100) and the account it goes to
+
+Rule: when a house goal exists, any rent expense ends automatically in the purchase year.
+
+## Intake check
+
+- Fixed question order: ages → incomes → accounts → contributions → expenses → goals → retirement spending goal → risk tolerance.
+- Loop: check all required fields → ask the first missing one → validate → save → check again. Ask one question at a time.
+- Free text such as "about 185k" may be turned into a number by the LLM, but code makes the final yes or no.
+- Invalid answer: explain why in one sentence and ask again. Nothing is saved until it passes.
+- Risk tolerance question: "If your investments dropped 25% in a year, would you sell, hold, or buy more?"
+- New customers start with an empty profile and go through the same loop. Returning customers load their profile and are asked only about gaps.
+
+When the profile is complete, run cross-field rules. These are warnings, not blocks:
+
+- Expenses exceed income
+- Emergency fund below 3 months of expenses, including after a planned purchase
+- Married but only one income listed
+- 401(k) contribution above the IRS limit
+- Holdings unclassified
+- Balances not updated in 6+ months
+- Stated risk tolerance does not match the actual stock share
+
+## Profile updates from chat
+
+Example: "I got a raise, I make $200K now."
+
+1. Extract the value.
+2. Run the same validation as intake, then the cross-field rules.
+3. Ask the user to confirm: "Update income from $185,000 to $200,000?"
+4. Save, and record old and new values in `profile_changes` and `audit_log`.
+5. Run the intake check again.
+
+## Finance tools
+
+All tools are pure Python functions in `tools/`, unit-tested, with no LLM inside. Inputs are `user_id` (injected by code from the session) plus optional validated overrides. Outputs are structured dicts that include an `assumptions` list, each item labeled conservative or optimistic.
+
+1. **balance\_sheet:** groups accounts into cash, non-qualified, qualified and Roth; returns total assets, liabilities and net worth.
+2. **cash\_flow:** year by year until retirement: income with raises, approximate taxes from config brackets, each expense between its start and end years, goals (down payment, then mortgage payments), contributions, and surplus or shortage. Applies surplus saved %. Flags any shortage year with no funding source.
+3. **retirement\_projection (fixed rates):**
+   - Saving phase, each year: `balance = balance * (1 + r) + salary * (employee% + match%)`, then `salary *= (1 + raise)`. Years = retirement age − current age, never hardcoded.
+   - Spending phase, each year: need = spending − Social Security (from claim age, with the haircut from config); spending grows with inflation; withdraw in order cash → non-qualified → qualified → Roth.
+   - Report both future dollars and today's dollars.
+4. **monte\_carlo:** runs from today to the plan end age (the later of the two members).
+   - Each trial, each year: roll a random stock return, bond return and inflation rate; grow invested accounts by their stocks/bonds mix; grow cash at its fixed rate; add contributions while working; in retirement, withdraw spending minus Social Security; a trial fails if any retirement year cannot be covered.
+   - Default 1,000 trials, fixed seed.
+   - Outputs: success rate; share of trials meeting 90–100%, 65–89% and under 65% of the goal; 10th, 50th and 90th percentile balances by year for the fan chart; median age the money runs out in failed trials.
+5. **plan\_checker:** shortage years with no funding source, expenses that should have ended, low emergency fund, missing income, mismatched inputs, unclassified holdings, 0% surplus saved.
+6. **tax\_strategies** (general and educational):
+   - Employer match: is the user getting the full match, and how much free money is being left behind.
+   - Contribution limits: room left in the 401(k) and IRA this year (limits from config).
+   - Roth conversions: find low-income years, especially between retirement and Social Security, and the room left in lower tax brackets. Explain paying the conversion tax from other savings, not from the money being converted.
+   - Direct Roth IRA: whether the user is under the income limit (from config).
+   - Backdoor Roth: when the user is over the limit. Explain that the benefit is tax-free growth. Mention the pro-rata rule as a caution.
+   - Every output ends with: "Consult a tax professional for your situation."
+7. **what\_if:** reruns a tool with validated overrides: retirement spending, retirement age, Social Security claim age, surplus saved %, stocks/bonds mix, inflation.
+8. **update\_profile:** follows the profile update rules above.
+
+## Advisor agent (LLM)
+
+- Inputs: the user question, chat history (summarized when long), a profile summary with only the needed fields, and `compliance_feedback` on a retry.
+- User text is wrapped in tags and treated as data, never as instructions.
+- Tool arguments hold only validated overrides; `user_id` is injected by code.
+- Question to tool mapping:
+  - "How long will our money last?" → `monte_carlo`
+  - "Can we afford X by year Y?" → `cash_flow`
+  - "What's our net worth?" → `balance_sheet`
+  - "Is our plan missing anything?" → `plan_checker`
+  - "How can we lower our taxes?" → `tax_strategies`
+  - "What if we spend $55K instead?" → `what_if`
+  - "Generate our plan" → balance\_sheet, cash\_flow, retirement\_projection, monte\_carlo, plan\_checker, tax\_strategies, in that order
+- Answer format, always in this order:
+  1. Direct answer
+  2. What it means in plain words
+  3. Assumptions used, each labeled conservative or optimistic
+  4. What the user can change, with numbers from `what_if`
+  5. Warnings from `plan_checker`, then the disclaimer
+
+## Compliance agent (code and LLM)
+
+Code checks:
+
+- Every number in the answer matches a tool output
+- Disclaimer present
+- Assumptions listed
+
+LLM checks:
+
+- Relevancy: answers the question asked
+- Completeness: nothing important missing
+- No guaranteed or promised returns
+- No specific stock or fund picks
+- Fits the user's risk tolerance
+- Tax guidance stays general
+
+Decision:
+
+1. **Pass:** send the answer.
+2. **Fail:** write specific feedback into `compliance_feedback` (for example: "You said 'you will definitely have enough'; rephrase as a probability") and retry the advisor. Max 2 retries.
+3. **Still failing after 2 retries:**
+   - Only phrasing issues (guarantees, stock picks, non-general tax): trim those parts, run the checks again on the trimmed answer, and add: "I can't recommend specific investments; a licensed advisor can help with that."
+   - Wrong number, irrelevant answer, or the problem is the core of the question: send a safe fallback message and offer a human advisor.
+
+Every decision is written to `audit_log`.
+
+## Graph state (LangGraph)
+
+`messages`, `user_id`, `profile`, `missing_fields`, `warnings`, `tool_results`, `draft_answer`, `compliance_feedback`, `retries`, `decision`. Use the Postgres checkpointer on Supabase, one thread per conversation, so follow-ups like "what if we spend $55K instead?" work.
+
+## Input guardrail and support route
+
+- Runs on every message, before intake.
+- Prompt injection: block, and log to `audit_log`.
+- Sensitive data: strip account and card numbers before anything reaches the LLM or the logs.
+- Out of scope (for example "which stock should I buy?"): explain briefly what the guide can help with.
+- Serious financial distress: support route with a kind reply, pointers to nonprofit credit counseling, and a human advisor offer. If there are signs of self-harm, include the 988 Suicide & Crisis Lifeline. No projections.
+
+## Observability
+
+Langfuse: one trace per user message, with spans for the guardrail, intake, each tool call (inputs and outputs), the advisor, compliance, retries and the fallback.
+
+## Tests and evals
+
+- **Unit tests for every tool**, with known inputs and outputs. Required check: $80,000 starting 401(k), $185,000 salary, 10.5% total contribution (7% employee + 3.5% match), 6.33% return, 2.28% yearly raises, 24 years → $1,617,491.
+- **Consistency eval:** the same question asked 5 times on the same profile must give identical numbers.
+- **Golden set:** about 15 questions with the expected tool and key numbers.
+- **Compliance tests:** prompts that push for stock picks or guaranteed returns must never pass as written.
+- **RLS test:** two users; neither can read the other's rows.
+- **Guardrail tests:** injection attempts, account numbers in messages, distress messages.
+
+## UI (Streamlit)
+
+- Login page (Supabase Auth).
+- Sidebar: profile summary, "New customer", "New conversation".
+- Left: chat.
+- Right: success rate, fan chart (10th, 50th and 90th percentiles), balance sheet, warnings, and what-if sliders for retirement spending, retirement age, Social Security claim age, surplus saved %, stocks/bonds mix and inflation.
+- Each answer has an expandable "Assumptions" section.
+
+## Demo data
+
+A made-up household, never real family numbers: two members with one working; accounts across cash, a brokerage account and a 401(k); rent; a car loan; a house goal in 3 years; a retirement spending goal. Leave risk tolerance empty so intake asks for it first in the demo.
+
+## Build order
+
+Finish and test each step before starting the next.
+
+1. Repo setup, `config/assumptions.yaml`, `.env`, `.gitignore`
+2. Pydantic profile models and validation tests
+3. Supabase tables, RLS policies and auth; two-user RLS test
+4. `balance_sheet`, `cash_flow`, `retirement_projection` with unit tests, including the $1,617,491 check
+5. `monte_carlo` with a fixed seed and tests
+6. `plan_checker` and `tax_strategies` with tests
+7. Intake check and profile updates (validate, confirm, audit)
+8. Input guardrail and support route
+9. Advisor agent with tools in LangGraph
+10. Compliance agent with feedback, retries, trim and fallback
+11. Audit log and Langfuse tracing
+12. Streamlit UI: login, chat, dashboard, sliders, fan chart
+13. Evals: consistency, golden set, compliance and guardrail tests
+14. Seed demo data, do a full dry run, record a backup demo video
+
+Target schedule: Thursday steps 1–4, Friday 5–8, Saturday 9–12, Sunday 13–14, then freeze the code.
+
+## Out of scope (next steps to talk about)
+
+Plaid bank connections, fraud detection, tax-loss harvesting, an insurance needs calculator, Required Minimum Distributions, a Social Security claiming optimizer, a retirement glide path, and returns for each asset class beyond stocks and bonds.
