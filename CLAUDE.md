@@ -5,7 +5,7 @@ Horizon is an AI financial guide for households. A logged-in user asks questions
 ## Non-negotiable rules
 
 1. The LLM never does math. Every number shown to the user comes from a Python tool.
-2. Tools read profile data directly from Supabase using the logged-in user's ID. The LLM only chooses which tool to call and passes what-if overrides the user actually stated.
+2. Tools never take numbers from the LLM. App code loads the profile from Supabase with the logged-in user's session and passes the validated `HouseholdProfile` to the tool. The LLM only chooses which tool to call and passes what-if overrides the user actually stated.
 3. Every what-if override is validated in code and must appear in the user's own message.
 4. The user ID always comes from the auth session, never from chat text or LLM output.
 5. Row-level security is enabled on every table, with policies that allow only rows where `user_id = auth.uid()`.
@@ -31,7 +31,7 @@ Horizon is an AI financial guide for households. A logged-in user asks questions
 - Langfuse for tracing
 - pytest for tests
 
-Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`. The app calls Supabase with the publishable key plus the logged-in user's session token, so RLS applies to every query.
+Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
 
 ## Architecture flow
 
@@ -51,17 +51,19 @@ Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY
 Every table has `user_id uuid references auth.users` and RLS enabled.
 
 - `households`: `id`, `user_id`, `profile jsonb`, `updated_at`
-- `audit_log`: `id`, `user_id`, `created_at`, `question`, `guardrail_result`, `tools_called jsonb` (name, inputs, outputs), `compliance_decision`, `compliance_feedback`, `retries`, `final_answer`. Insert and select only; no update or delete policies.
-- `profile_changes`: `id`, `user_id`, `field`, `old_value`, `new_value`, `confirmed_at`
-- Chat history: LangGraph Postgres checkpointer on Supabase, one thread per conversation, scoped to the user.
+- `audit_log`: `id`, `user_id`, `thread_id`, `created_at`, `question`, `guardrail_result`, `tools_called jsonb` (name, inputs, outputs), `compliance_decision`, `compliance_feedback`, `retries`, `final_answer`, `seed`, `assumptions_version`, `model`, `langfuse_trace_id`
+- `profile_changes`: `id`, `user_id`, `created_at`, `source` (intake | chat), `field`, `old_value`, `new_value`, `confirmed_at`
+- `messages`: `id`, `thread_id`, `user_id`, `role` (user | assistant), `content`, `created_at`. This is the chat history. Do NOT use LangGraph's Postgres checkpointer: it connects with the database password and bypasses RLS. Load recent messages into graph state each turn instead.
 
-RLS policy pattern:
+Access: `authenticated` has SELECT only on all four tables (own rows via RLS). Only `horizon_writer` writes: INSERT/UPDATE on `households` (SELECT on `user_id` column only, so saves use UPDATE-then-INSERT, never ON CONFLICT), INSERT only on the other three. Nobody can delete through the app.
+
+RLS policy pattern (read side):
 
 ```sql
-alter table households enable row level security;
-create policy "own rows" on households
-  for all using (user_id = auth.uid())
-  with check (user_id = auth.uid());
+alter table public.households enable row level security;
+create policy "own rows – select" on public.households
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
 ```
 
 RLS turned on with no policy blocks everyone, including the owner, so every table needs its policy. Test it by logging in as two users and confirming each sees only their own rows.
@@ -111,7 +113,7 @@ Example: "I got a raise, I make $200K now."
 
 ## Finance tools
 
-All tools are pure Python functions in `tools/`, unit-tested, with no LLM inside. Inputs are `user_id` (injected by code from the session) plus optional validated overrides. Outputs are structured dicts that include an `assumptions` list, each item labeled conservative or optimistic.
+All tools are pure Python functions in `tools/`, unit-tested, with no LLM inside. They share one year-by-year engine, `tools/engine.py` (fixed rates for the projection tools, random rates for Monte Carlo). Inputs are a validated `HouseholdProfile` (loaded by app code with the user's session) plus optional validated overrides. Outputs are structured dicts that include an `assumptions` list, each item labeled conservative, optimistic or neutral.
 
 1. **balance\_sheet:** groups accounts into cash, non-qualified, qualified and Roth; returns total assets, liabilities and net worth.
 2. **cash\_flow:** year by year until retirement: income with raises, approximate taxes from config brackets, each expense between its start and end years, goals (down payment, then mortgage payments), contributions, and surplus or shortage. Applies surplus saved %. Flags any shortage year with no funding source.
@@ -183,7 +185,7 @@ Every decision is written to `audit_log`.
 
 ## Graph state (LangGraph)
 
-`messages`, `user_id`, `profile`, `missing_fields`, `warnings`, `tool_results`, `draft_answer`, `compliance_feedback`, `retries`, `decision`. Use the Postgres checkpointer on Supabase, one thread per conversation, so follow-ups like "what if we spend $55K instead?" work.
+`messages`, `user_id`, `thread_id`, `profile`, `missing_fields`, `warnings`, `tool_results`, `draft_answer`, `compliance_feedback`, `retries`, `decision`. Load the thread's recent rows from the `messages` table into state at the start of each turn (summarize when long), so follow-ups like "what if we spend $55K instead?" work. No Postgres checkpointer.
 
 ## Input guardrail and support route
 

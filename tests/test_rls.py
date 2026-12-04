@@ -83,13 +83,23 @@ def clients():
     c2.auth.sign_out()
 
 
+class _SecretStr(str):
+    """A str that never shows its value in pytest output, tracebacks or logs."""
+
+    def __repr__(self) -> str:
+        return "'<HORIZON_WRITER_DSN hidden>'"
+
+    __str__ = str.__str__   # psycopg still receives the real connection string
+
+
 @pytest.fixture(scope="module")
 def writer_dsn():
-    """Skips all dependent tests when HORIZON_WRITER_DSN is not configured."""
+    """Skips all dependent tests when HORIZON_WRITER_DSN is not configured.
+    Wrapped so the password never appears in test failure output."""
     dsn = os.getenv("HORIZON_WRITER_DSN")
     if not dsn:
         pytest.skip("HORIZON_WRITER_DSN not set — skipping writer tests")
-    return dsn
+    return _SecretStr(dsn)
 
 
 @pytest.fixture(scope="module")

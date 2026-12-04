@@ -20,6 +20,19 @@ raises:
 social_security:
   haircut: 0.79          # SSA projects ~79% of scheduled benefits if trust fund depleted
   # haircut is labeled conservative in outputs; full benefit is labeled optimistic
+  full_retirement_age: 67  # FRA for people born 1960 or later
+
+# Used when an investment account's holdings are unknown (labeled as an assumption)
+default_holdings:
+  stocks: 60
+  bonds: 40
+  cash: 0
+
+# Simplified tax model (approximations, always shown to the user)
+taxes:
+  payroll_rate: 0.0765             # Social Security + Medicare employee share; ignores the wage cap (conservative)
+  state_effective_rate: 0.05       # rough effective state income tax on wages
+  retirement_withdrawal_rate: 0.15 # effective tax on withdrawals from pre-tax (qualified) accounts
 
 monte_carlo:
   trials: 1000
