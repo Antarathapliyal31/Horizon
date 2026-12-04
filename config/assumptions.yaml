@@ -41,6 +41,7 @@ monte_carlo:
     stocks_stdev:    0.16
     bonds_stdev:     0.06
     inflation_stdev: 0.015
+  percentiles: [10, 30, 50, 70, 90]   # fan-chart lines (balanced around the median)
 
 # 2026 IRS contribution limits
 retirement_limits:
