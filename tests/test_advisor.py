@@ -400,3 +400,32 @@ def test_statement_text_joins_only_after_the_question():
     assert statement_text(q, "Sam") == "I make 200k\nSam"
     assert statement_text(q[:1], "Sam") == "Sam"
     assert statement_text([], "Sam") == "Sam"
+
+
+def test_run_turn_reports_each_step_as_it_finishes():
+    from agent.graph import Deps, run_turn
+    from horizon.ui.progress import step_message
+    steps = []
+    store = Store()
+    deps = Deps(call_llm=FakeLLM(plan(["monte_carlo"]), write()), call_judge=FakeJudge(),
+                load_stored=store.load, load_history=store.load_history,
+                classify=_classify(), current_year=2026)
+    out = run_turn(deps, UID, TID, "are we on track?", on_step=lambda n, u: steps.append((n, u)))
+    assert [n for n, _ in steps] == ["guardrail", "load_context", "plan", "run_tools", "compose",
+                                     "assemble", "compliance", "finish"]
+    lines = [step_message(n, u) for n, u in steps]
+    assert "Running the numbers: your retirement projection and 1,000 market simulations..." in lines
+    assert "Double-checking every number and claim in the answer..." in lines
+    assert lines[-2] == "Answer checked"
+    assert out["answer"].startswith("Here's what I found.")         # same result as before
+
+
+def test_a_broken_progress_display_never_breaks_the_turn():
+    from agent.graph import Deps, run_turn
+    store = Store()
+    deps = Deps(call_llm=FakeLLM(plan(), write()), call_judge=FakeJudge(),
+                load_stored=store.load, load_history=store.load_history,
+                classify=_classify(), current_year=2026)
+    def boom(node, update):
+        raise RuntimeError("ui crashed")
+    assert run_turn(deps, UID, TID, "hello", on_step=boom)["answer"].startswith("Here's")

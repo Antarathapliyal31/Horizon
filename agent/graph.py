@@ -333,13 +333,26 @@ def build_graph(deps: Deps):
     return g.compile()
 
 
-def run_turn(deps: Deps, user_id: str, thread_id: str, message: str) -> dict:
+def run_turn(deps: Deps, user_id: str, thread_id: str, message: str,
+             on_step: Optional[Callable[[str, dict], None]] = None) -> dict:
     """One chat turn = one Langfuse trace = one audit_log row.
-    user_id MUST come from the authenticated session."""
+    user_id MUST come from the authenticated session.
+    on_step(node_name, update) is called as each step finishes, so the UI can show
+    live progress ("Running the numbers...") instead of a silent spinner."""
     tracer = deps.tracer or NoopTracer()
     with tracer.trace("chat_turn", user_id=user_id, session_id=thread_id) as root:
-        state = build_graph(deps).invoke(
-            {"user_id": user_id, "thread_id": thread_id, "message": message})
+        state: dict = {}
+        for mode, chunk in build_graph(deps).stream(
+                {"user_id": user_id, "thread_id": thread_id, "message": message},
+                stream_mode=["updates", "values"]):
+            if mode == "values":
+                state = chunk                       # the full state after each step
+            elif on_step is not None:
+                for node, update in chunk.items():
+                    try:
+                        on_step(node, update or {})
+                    except Exception:               # progress display must never break a turn
+                        pass
         trace_id = tracer.current_trace_id()
         # Only the masked text goes to Langfuse, never the original message.
         root.update(input=state.get("clean_text"), output=state.get("answer"),
@@ -349,6 +362,7 @@ def run_turn(deps: Deps, user_id: str, thread_id: str, message: str) -> dict:
                     level="ERROR" if state.get("route") == "error" else "DEFAULT")
     return {
         "answer": state.get("answer", FALLBACK_REPLY),
+        "question": state.get("clean_text"),                # masked, for showing in the chat
         "route": state.get("route"),
         "tool_results": state.get("tool_results", {}),      # full results, for the dashboard
         "pending_update": state.get("pending_update"),      # UI shows Confirm; see apply_update

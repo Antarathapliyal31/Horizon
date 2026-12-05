@@ -65,6 +65,7 @@ class PageView:
     total: int
     can_go_back: bool
     is_last: bool
+    back_to: Optional[str] = None               # page id the Back button opens
 
 
 @dataclass
@@ -117,7 +118,8 @@ def _page_view(page: Page, answers: dict, values: Optional[dict] = None) -> Page
     n = ids.index(page.id) + 1
     return PageView(page.id, page.title,
                     [_field_view(f, answers, values.get(f.id)) for f in page.fields],
-                    number=n, total=len(pages), can_go_back=n > 1, is_last=n == len(pages))
+                    number=n, total=len(pages), can_go_back=n > 1, is_last=n == len(pages),
+                    back_to=ids[n - 2] if n > 1 else None)
 
 
 def _gaps_view(gap_ids: list[str], values: Optional[dict] = None) -> PageView:

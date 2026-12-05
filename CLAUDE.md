@@ -226,11 +226,16 @@ Implementation (step 11): `horizon/observability/`. One chat turn = one Langfuse
 
 ## UI (Streamlit)
 
-- Login page (Supabase Auth).
-- Sidebar: profile summary, "New customer", "New conversation".
-- Left: chat.
-- Right: success rate, fan chart (10th, 50th and 90th percentiles), balance sheet, warnings, and what-if sliders for retirement spending, retirement age, Social Security claim age, surplus saved %, stocks/bonds mix and inflation.
-- Each answer has an expandable "Assumptions" section.
+Implementation (step 12): `app.py` (entry, `streamlit run app.py`) and `horizon/ui/`. The screens only draw; validity lives in `horizon/intake`, answers in `agent/graph.run_turn`, dashboard numbers in `horizon/ui/logic.py` (the same tools the advisor uses).
+
+- **`services.py`:** everything external in one `Services` object (Supabase auth and reads with the user's session, writer, `run_turn`, Langfuse trace URL). Tests put fakes in `st.session_state["services"]`. `user_id` is set only from the auth session returned by sign-in / sign-up (rule 4).
+- **Login / sign-up** tabs. For live sign-up in the demo, turn off "Confirm email" in Supabase (Authentication → Sign In / Providers → Email); otherwise sign-up says to confirm by email first.
+- **Intake:** new users get the wizard (progress bar, typed boxes, an error under each wrong box, Back / Next / Finish); returning users with gaps get the missing-boxes page. Chat unlocks when the profile is complete.
+- **Main page, left: chat.** Continues the latest thread from `messages`; sidebar "New chat" starts a new one. Messages show the **masked** question (`<US_BANK_NUMBER>`). A profile change from chat shows the confirmation with **Confirm / Cancel**; only Confirm calls `apply_update` (writer + audit row). While a turn runs, a live progress box shows each step as it finishes (`run_turn(..., on_step=)` streams the LangGraph steps; `horizon/ui/progress.py` turns them into plain English: "Checked your message for safety and privacy", "Running the numbers: 1,000 market simulations...", "Double-checking every number and claim...", "Answer checked"); a progress error never breaks the turn. Under the latest answer, "How Horizon answered this": route, tools run, Sonnet calls, each compliance attempt with issues and word swaps, and the Langfuse trace link.
+- **Main page, right: dashboard**, filled on login by code (no LLM, ~0.5 s): net worth, chance the money lasts, fan chart (median line, 30th-70th and 10th-90th bands, today's or future dollars), things to watch (plan_checker), Assumptions expander, disclaimer.
+- **What-if sliders** (spending in thousands, shown as "$60K", each member's retirement age and Social Security claim age, stocks %; no thousands-separator formats, which break sliders in some Streamlit versions): rerun Monte Carlo + projection on a copy of the profile with the same `apply_overrides` as the what_if tool (~0.4 s), update the metric (with the change vs the plan) and the fan chart, and show a **plain-English sentence written by code** ("Spending $54,000 a year in retirement instead of $60,000 raises the chance your money lasts from 59.6% to 72.1%."). **"Explain this in chat"** sends the what-if as a chat question with the exact numbers, so Sonnet explains it and suggests next steps through the full pipeline (rule 3 passes because the numbers are in the message). Sliders never save anything.
+- Text shown with `st.markdown` is escaped first (`$` would start a math formula, `<...>` would be hidden, single newlines would be ignored).
+- Tests: `tests/test_app.py` runs the real `app.py` headless with Streamlit's `AppTest` and fake services (login, wizard errors and drafts, dashboard, chat, Confirm / Cancel, sliders, Explain in chat).
 
 ## Demo data
 
