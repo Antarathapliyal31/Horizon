@@ -14,7 +14,7 @@ from horizon.guardrail.classifier import (
 )
 from horizon.guardrail.escape import escape_strings, escape_untrusted, wrap_untrusted
 from horizon.guardrail.guardrail import MAX_CHARS, check_message, crisis_phrase_found
-from horizon.guardrail.pii import PLACEHOLDER, mask_pii
+from horizon.guardrail.pii import PLACEHOLDER_RE, mask_pii, strip_placeholders
 
 
 def _fake(scope="in_scope", reason=None, distress="none", seen=None):
@@ -77,7 +77,7 @@ def test_escape_strings_in_profile_json():
 def test_sensitive_numbers_are_masked(text, secret):
     result = mask_pii(text)
     assert secret not in result.text
-    assert PLACEHOLDER in result.text
+    assert PLACEHOLDER_RE.search(result.text)
     assert result.masked
 
 
@@ -190,7 +190,7 @@ def test_classifier_only_sees_masked_text():
     seen = []
     r = check_message("my account number is 12345678901, can I retire at 60?",
                       classify=_fake(seen=seen))
-    assert "12345678901" not in seen[0] and PLACEHOLDER in seen[0]
+    assert "12345678901" not in seen[0] and "<US_BANK_NUMBER>" in seen[0]
     assert r.route == "advisor"
     assert "12345678901" not in r.clean_text
     assert r.pii_notice == R.PII_NOTICE
@@ -257,3 +257,46 @@ def test_bad_classifier_output_is_rejected():
 def test_api_errors_become_classifier_errors_with_the_reason():
     with pytest.raises(ClassifierError, match="TimeoutError: slow"):
         classify_message("hi", client=_FakeClient(error=TimeoutError("slow")))
+
+
+def test_classifier_prompt_explains_removed_numbers():
+    from horizon.guardrail.classifier import SYSTEM_PROMPT
+    assert "not suspicious" in SYSTEM_PROMPT and "net worth" in SYSTEM_PROMPT
+
+
+def test_placeholders_are_typed_like_abilify():
+    r = mask_pii("My SSN is 123-45-6789 and card 4111 1111 1111 1111")
+    assert "<US_SSN>" in r.text and "<CREDIT_CARD>" in r.text
+
+
+def test_escaping_keeps_our_placeholders_but_not_others():
+    from horizon.guardrail.escape import escape_untrusted
+    assert escape_untrusted("account <US_BANK_NUMBER> & <SYSTEM>") == \
+        "account <US_BANK_NUMBER> &amp; &lt;SYSTEM&gt;"
+
+
+def test_classifier_sees_the_question_without_placeholders():
+    from types import SimpleNamespace
+    from horizon.guardrail.classifier import classify_message
+
+    class Client:
+        def __init__(self):
+            self.messages, self.kwargs = self, None
+
+        def create(self, **kw):
+            self.kwargs = kw
+            return SimpleNamespace(content=[SimpleNamespace(
+                type="tool_use", name="classify",
+                input={"scope": "in_scope", "out_of_scope_reason": "none", "distress": "none"})])
+
+    c = Client()
+    classify_message("My account number is <US_BANK_NUMBER>. What's my net worth?", client=c)
+    sent = c.kwargs["messages"][0]["content"]
+    assert "US_BANK_NUMBER" not in sent and "net worth" in sent
+    assert strip_placeholders("a <US_SSN> b") == "a b"
+
+
+def test_overlapping_detections_use_the_financial_label():
+    r = mask_pii("my account number is 12345678901")
+    assert r.text == "my account number is <US_BANK_NUMBER>" and r.types == ["US_BANK_NUMBER"]
+    assert mask_pii("call me at 609-555-0134").text == "call me at <PHONE_NUMBER>"

@@ -31,7 +31,7 @@ Horizon is an AI financial guide for households. A logged-in user asks questions
 - Langfuse for tracing
 - pytest for tests
 
-Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, optional `HORIZON_CLASSIFIER_MODEL` and `HORIZON_ADVISOR_MODEL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
+Environment variables in `.env` (and `.env` in `.gitignore`): `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `HORIZON_WRITER_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, optional `HORIZON_CLASSIFIER_MODEL`, `HORIZON_ADVISOR_MODEL` and `HORIZON_COMPLIANCE_MODEL`. Reads use the publishable key plus the logged-in user's session token, so RLS applies. All writes go through `horizon/db/writer.py` as the least-privilege `horizon_writer` role (Session pooler connection). Never print or log `HORIZON_WRITER_DSN`.
 
 ## Architecture flow
 
@@ -158,34 +158,29 @@ Design: **plan, run, write**, with one optional extra round of tools. The LLM de
 
 ## Compliance agent (code and LLM)
 
-Code checks:
+Implementation (step 10): `agent/compliance.py`. Order: `compose` → `assemble` → `compliance` → `finish`. Compliance checks the **whole final answer exactly as the user will see it**: Sonnet's sections plus the Assumptions and disclaimer that code added. Code-written answers (update confirmation, "is that for Sam or Riya?", fixed guardrail replies) skip compliance.
 
-- Every number in the answer matches a tool output
-- Disclaimer present
-- Assumptions listed
+**1. Code checks (deterministic):**
+- **Required parts:** the disclaimer is present whenever tools ran (plus "Consult a tax professional for your situation." when tax_strategies ran), and every assumption from the tool outputs is listed exactly. These are built by code, so a missing or changed one is a code bug: straight to the fallback, not a retry (Sonnet can't fix it).
+- **Numbers (the hallucination check for numbers):** every number in the answer must come from the tool results, the saved profile, the user's own words, the notes or the config. Pools are split by kind, so "65%" only matches real percentages (success rates, contribution %, stock mix, rates), never an age of 65. Light rounding is accepted: money within 3% ($1,617,491 → $1.6M), percentages within 0.5 points (59.6% → 60%), plain numbers within 0.5. Counts ≤ 10 are skipped; "401(k)" is not a number. Limitation: this proves a number exists in the results, not that it is attached to the right claim; the grounding check covers that.
+- **Word swaps ("trim"):** single over-promising words are swapped: definitely / certainly / surely / absolutely → likely, guaranteed → expected, risk-free → lower-risk, keeping capitals. Negations are left alone ("there's no guarantee", "nothing is risk-free").
+- **Promise phrases** that can't be swapped cleanly ("you will never run out", "can't lose", "100% safe") → retry.
 
-LLM checks:
+**2. Two Haiku checks (`claude-haiku-5-5`, overridable with `HORIZON_COMPLIANCE_MODEL`), in parallel, structured outputs, one field per check; only run if the code checks pass:**
+- **A, grounding:** gets the question, the same compact tool results Sonnet saw, the notes and the answer. `unsupported_claims` (statements about the household not supported by or contradicting the results, e.g. "the 2029 house goal is on track" when cash_flow shows a shortage) and `answers_the_question`.
+- **B, policy:** gets only the answer and the risk tolerance. `promises`, `product_picks` (specific stock, fund, ETF, crypto, insurer or policy), `risk_mismatch` (more risk than the risk tolerance allows), `specific_tax_or_legal` (filing instructions, legal advice, definite tax outcomes).
+- They are network calls, so threads really run them at the same time: about the time of one call.
 
-- Relevancy: answers the question asked
-- Completeness: nothing important missing
-- No guaranteed or promised returns
-- No specific stock or fund picks
-- Fits the user's risk tolerance
-- Tax guidance stays general
+**3. Decision:**
+1. **Pass** (possibly with word swaps): send.
+2. **Retry:** all issues go into one `compliance_feedback` message, each with the quote, the problem and the fix (e.g. `You wrote "93%", but that number isn't in the tool results...`). `compose` runs again with the SAME tool results (tools are not rerun) and may only write: no extra tools on a retry. Max 2 retries.
+3. **Fallback:** still failing after 2 retries, a required part missing (code bug), or a Haiku check couldn't run (fail closed): the safe message with a human advisor offer.
 
-Decision:
-
-1. **Pass:** send the answer.
-2. **Fail:** write specific feedback into `compliance_feedback` (for example: "You said 'you will definitely have enough'; rephrase as a probability") and retry the advisor. Max 2 retries.
-3. **Still failing after 2 retries:**
-   - Only phrasing issues (guarantees, stock picks, non-general tax): trim those parts, run the checks again on the trimmed answer, and add: "I can't recommend specific investments; a licensed advisor can help with that."
-   - Wrong number, irrelevant answer, or the problem is the core of the question: send a safe fallback message and offer a human advisor.
-
-Every decision is written to `audit_log`.
+Every attempt is recorded in state `compliance` (attempt, decision, issues, swaps, error) for `audit_log` (step 11). Worst case per question: 1 plan + 1 extra-tools + 1 write + 2 retries = 5 Sonnet calls, and up to 3 rounds of the 2 Haiku checks.
 
 ## Graph state (LangGraph)
 
-`agent/graph.py`, one graph per chat turn: guardrail → load_context → plan → run_tools ⇄ compose (one extra round at most) → assemble → finish. Conditional edges: guardrail routes (crisis, hardship, out of scope, invalid, unavailable go straight to finish); incomplete profile → "finish your profile first"; update-only plan → confirmation; errors → fallback. Step 10 adds compliance between assemble and finish, with the retry loop back to compose.
+`agent/graph.py`, one graph per chat turn: guardrail → load_context → plan → run_tools ⇄ compose (one extra round at most) → assemble → finish. Conditional edges: guardrail routes (crisis, hardship, out of scope, invalid, unavailable go straight to finish); incomplete profile → "finish your profile first"; update-only plan → confirmation; errors → fallback. compose → assemble → compliance (whole final answer), with the compliance retry loop back to compose (max 2).
 
 State: `user_id`, `thread_id`, `message`, `clean_text` (masked), `route`, `guardrail_audit`, `pii_notice`, `profile`, `history`, `plan`, `overrides`, `notes`, `requested_tools`, `tool_results`, `more_tools_used`, `sections`, `answer`, `pending_update`, `compliance_feedback`, `retries`, `llm_calls`, `error`. Each turn loads the last 10 rows of the thread from the `messages` table (no summarizing; a next step) and, at the end, saves the masked question and the answer through `writer.write_message`. No Postgres checkpointer. `run_turn(deps, user_id, thread_id, message)` is what the UI calls; `real_deps(supabase_client)` wires Supabase and the writer.
 
@@ -194,7 +189,7 @@ State: `user_id`, `thread_id`, `message`, `clean_text` (masked), `route`, `guard
 Runs on every chat message, before the advisor. Implementation (step 8): `horizon/guardrail/`.
 
 1. **Length (code):** empty or over 2,000 characters gets a fixed reply. No LLM call.
-2. **Mask PII (Presidio, code), first, before anything else sees the text:** SSN, ITIN, card, bank account, IBAN, passport, driver's license, email and phone become `[REDACTED]`. Names, dates, ages and dollar amounts are NOT masked. Score threshold 0.4, plus an extra `123-45-6789` SSN pattern. Only the masked text (`clean_text`) is used afterwards: classifier, advisor, Langfuse, `audit_log`, `messages`. The user gets a one-line notice not to share such numbers. Setup: `pip install presidio-analyzer presidio-anonymizer` and `python -m spacy download en_core_web_sm`.
+2. **Mask PII (Presidio, code), first, before anything else sees the text:** SSN, ITIN, card, bank account, IBAN, passport, driver's license, email and phone become **typed placeholders** like `<US_SSN>` or `<US_BANK_NUMBER>` (as in the Abilify project), so the LLMs still understand the sentence. When two types claim the same characters, financial IDs win over phone/email ("account number 12345678901" → `<US_BANK_NUMBER>`, not `<PHONE_NUMBER>`). The scope classifier gets the placeholders stripped out (it only needs the question); escaping keeps only Presidio's own placeholder names, so a typed `<SYSTEM>` stays escaped. Names, dates, ages and dollar amounts are NOT masked. Score threshold 0.4, plus an extra `123-45-6789` SSN pattern. Only the masked text (`clean_text`) is used afterwards: classifier, advisor, Langfuse, `audit_log`, `messages`. The user gets a one-line notice not to share such numbers. Setup: `pip install presidio-analyzer presidio-anonymizer` and `python -m spacy download en_core_web_sm`.
 3. **Crisis backup list (code):** explicit phrases ("kill myself", "end my life", ...) go straight to the crisis reply and skip the LLM, so they work even if the classifier is down. "Suicide clause" in an insurance question is left to the classifier.
 4. **Classifier (one Haiku call, `claude-haiku-5-5`, overridable with `HORIZON_CLASSIFIER_MODEL`):** forced `classify` tool with fixed lists (enums), output validated with Pydantic (no `temperature`: this model rejects it): `scope` (in_scope | out_of_scope + reason: individual_investment | legal_or_tax_filing | insurance_product | not_finance) and `distress` (none | financial_hardship | crisis). If unsure, crisis. Any error or invalid output: "please try again" (fail closed); the error name and message go to the audit log.
 5. **Route, highest priority first:**
@@ -208,7 +203,17 @@ Runs on every chat message, before the advisor. Implementation (step 8): `horizo
 
 ## Observability
 
-Langfuse: one trace per user message, with spans for the guardrail, intake, each tool call (inputs and outputs), the advisor, compliance, retries and the fallback.
+Implementation (step 11): `horizon/observability/`. One chat turn = one Langfuse trace = one `audit_log` row.
+
+**Langfuse (`tracing.py`):** the rest of the code only talks to a small `Tracer` wrapper (`LangfuseTracer` for the Langfuse Python SDK 5.x, pinned `langfuse>=5,<6`; `NoopTracer` in tests or when the keys are missing, so the app still works). `run_turn` opens the root trace `chat_turn` (user_id, session_id = thread_id); every graph node is a child span (guardrail, load_context, plan, run_tools, compose, assemble, compliance, finish), every tool and the levers are "tool" spans with inputs and summary outputs, every LLM call is a generation (prompt, JSON reply, tokens, errors). The two parallel Haiku checks run in threads, so `in_current_context` copies the tracing context into them; otherwise they would become separate traces. Only masked text is sent (the root input is the masked question). LLM call counts, timing and cost are read in Langfuse, not stored in the audit log.
+
+**Audit log (`audit.py`, written in `finish` through `writer.write_audit_log`):** one row for **every** turn (advisor answers, crisis, hardship, out of scope, update confirmations, "who?" questions, fallbacks); only empty messages are skipped.
+- `question`: masked text. `guardrail_result`: JSON with the route, redaction types, classification, classifier errors and `final_route` (no text).
+- `tools_called`: `[{name, inputs, outputs}]` with **summary** outputs (no year-by-year arrays or fan chart; ~6 KB instead of ~40 KB). The exact numbers can be recreated from `seed` + `assumptions_version` + the profile. what_if inputs include the checked overrides.
+- `compliance_decision`: the last decision (pass / retry / fallback), null when compliance didn't run (code-written answers).
+- `compliance_feedback`: a JSON list, one entry per attempt (`attempt`, `decision`, `issues`, `swaps`, `error`), so you can see "attempt 1 failed for X, attempt 2 passed". No migration needed.
+- `retries`, `final_answer` (exactly what the user saw), `seed` (42), `assumptions_version` (first 12 hex of the SHA-256 of `config/assumptions.yaml`), `model` (JSON: advisor, compliance, classifier), `langfuse_trace_id`.
+- If writing the audit row fails, the user still gets the answer; the failure is in the turn result (`audit_error`) and in the Langfuse trace metadata.
 
 ## Tests and evals
 

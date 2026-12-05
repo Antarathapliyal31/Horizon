@@ -22,7 +22,12 @@ _TAG = re.compile(r"^[a-z][a-z_]{0,40}$")
 
 
 def escape_untrusted(text: str) -> str:
-    return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """Escape & first, then < and >. Then restore OUR placeholders (<US_SSN> etc.):
+    they are upper case with no slash, so they can't close or open one of our tags.
+    Only Presidio entity names are restored, so a typed "<SYSTEM>" stays escaped."""
+    from horizon.guardrail.pii import ENTITIES
+    escaped = (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"&lt;(" + "|".join(ENTITIES) + r")&gt;", r"<\1>", escaped)
 
 
 def wrap_untrusted(tag: str, text: str) -> str:

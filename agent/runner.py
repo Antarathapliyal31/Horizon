@@ -43,8 +43,12 @@ def expand(names: list[str]) -> list[str]:
 
 def run_tools(profile: HouseholdProfile, names: list[str], start_year: int,
               overrides: Optional[WhatIfOverrides] = None,
-              already: Optional[dict] = None) -> tuple[dict, list[str]]:
-    """Runs the tools not already in `already`. Returns (new results, notes)."""
+              already: Optional[dict] = None, tracer=None) -> tuple[dict, list[str]]:
+    """Runs the tools not already in `already`. Returns (new results, notes).
+    tracer: each tool becomes a Langfuse "tool" span with its inputs and summary outputs."""
+    from horizon.observability.audit import tools_called
+    from horizon.observability.tracing import NoopTracer
+    tracer = tracer or NoopTracer()
     already = already or {}
     settings = settings_from_config()
     results, notes = {}, []
@@ -56,26 +60,31 @@ def run_tools(profile: HouseholdProfile, names: list[str], start_year: int,
             continue
         if name == "what_if" and overrides is None:
             continue
-        if name == "balance_sheet":
-            results[name] = balance_sheet(profile)
-        elif name == "cash_flow":
-            results[name] = cash_flow(profile, start_year, settings)
-        elif name == "retirement_projection":
-            results[name] = retirement_projection(profile, start_year, settings)
-        elif name == "monte_carlo":
-            results[name] = monte_carlo(profile, start_year, settings)
-        elif name == "plan_checker":
-            results[name] = plan_checker(profile, start_year, settings)
-        elif name == "tax_strategies":
-            results[name] = tax_strategies(profile, start_year, settings)
-        elif name == "what_if":
-            results[name] = what_if(profile, overrides, start_year, settings)
+        with tracer.span(name, as_type="tool", input={"start_year": start_year}) as span:
+            if name == "balance_sheet":
+                results[name] = balance_sheet(profile)
+            elif name == "cash_flow":
+                results[name] = cash_flow(profile, start_year, settings)
+            elif name == "retirement_projection":
+                results[name] = retirement_projection(profile, start_year, settings)
+            elif name == "monte_carlo":
+                results[name] = monte_carlo(profile, start_year, settings)
+            elif name == "plan_checker":
+                results[name] = plan_checker(profile, start_year, settings)
+            elif name == "tax_strategies":
+                results[name] = tax_strategies(profile, start_year, settings)
+            elif name == "what_if":
+                results[name] = what_if(profile, overrides, start_year, settings)
+            span.update(output=tools_called({name: results[name]}, start_year, overrides)[0])
 
     have = {**already, **results}
     if (PROJECTION_TOOLS & set(results)) and "levers" not in have \
             and profile.retirement_spending_goal is not None:
         base = have.get("monte_carlo", {}).get("success_rate")
-        results["levers"] = standard_levers(profile, start_year, settings, base_success_rate=base)
+        with tracer.span("levers", as_type="tool") as span:
+            results["levers"] = standard_levers(profile, start_year, settings,
+                                                base_success_rate=base)
+            span.update(output=results["levers"])
     return results, notes
 
 

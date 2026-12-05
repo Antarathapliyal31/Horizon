@@ -46,21 +46,39 @@ def parse_json_response(resp) -> dict:
     return data
 
 
-def anthropic_json_caller(client=None, model: str = ADVISOR_MODEL,
-                          max_tokens: int = 3000) -> JsonCaller:
+def anthropic_json_caller(client=None, model: str = ADVISOR_MODEL, max_tokens: int = 3000,
+                          tracer=None, name: str = "llm") -> JsonCaller:
+    """tracer: each call becomes a Langfuse generation (prompt, JSON reply, tokens, errors)."""
     if client is None:
         import anthropic
         client = anthropic.Anthropic(timeout=60.0, max_retries=1)
+    if tracer is None:
+        from horizon.observability.tracing import NoopTracer
+        tracer = NoopTracer()
 
     def call(system: str, user_content: str, schema: dict) -> dict:
-        try:
-            resp = client.messages.create(
-                model=model, max_tokens=max_tokens, system=system,
-                messages=[{"role": "user", "content": user_content}],
-                extra_body={"output_config": {"format": {"type": "json_schema",
-                                                         "schema": schema}}})
-        except Exception as e:
-            raise LLMError(f"{type(e).__name__}: {str(e)[:300]}") from e
-        return parse_json_response(resp)
+        with tracer.generation(name, model=model,
+                               input={"system": system, "user": user_content}) as gen:
+            try:
+                resp = client.messages.create(
+                    model=model, max_tokens=max_tokens, system=system,
+                    messages=[{"role": "user", "content": user_content}],
+                    extra_body={"output_config": {"format": {"type": "json_schema",
+                                                             "schema": schema}}})
+            except Exception as e:
+                err = f"{type(e).__name__}: {str(e)[:300]}"
+                gen.update(level="ERROR", status_message=err)
+                raise LLMError(err) from e
+            usage = getattr(resp, "usage", None)
+            if usage is not None:
+                gen.update(usage_details={"input": getattr(usage, "input_tokens", 0) or 0,
+                                          "output": getattr(usage, "output_tokens", 0) or 0})
+            try:
+                data = parse_json_response(resp)
+            except LLMError as e:
+                gen.update(level="ERROR", status_message=str(e))
+                raise
+            gen.update(output=data)
+            return data
 
     return call

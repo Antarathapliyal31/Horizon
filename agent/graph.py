@@ -9,11 +9,16 @@ agent/graph.py — one chat turn as a LangGraph graph.
      │                                                                                │
   run_tools  (code) ◄──────────────┐                                                  │
      │                             │ request_more_tools (once)                        │
-  compose  (LLM call 2, maybe 3) ──┘                                                  │
-     │                                                                                │
-  assemble  (code adds assumptions + disclaimer)      [step 10: compliance goes here] │
-     │                                                                                │
-  finish  (save the masked question and the answer to `messages`) ◄──────────────────┘
+  compose  (LLM call 2, maybe 3) ──┘   ◄──────────────(retry with feedback, max 2)──┐  │
+     │                                                                             │  │
+  assemble  (code adds assumptions + disclaimer)                                   │  │
+     │                                                                             │  │
+  compliance  (checks the WHOLE final answer: code checks + 2 Haiku checks) ───────┘  │
+     │  pass                        └──(still failing / code bug / check can't run)──┤
+  finish  (save masked question + answer to `messages`, one `audit_log` row) ◄───────┘
+
+The whole turn is one Langfuse trace: a span per node, a span per tool, a generation
+per LLM call (see horizon/observability/tracing.py).
 
 Rules this file enforces:
 - user_id comes from the caller's auth session (rule 4); nothing here reads it from text.
@@ -25,21 +30,25 @@ Rules this file enforces:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from agent.compliance import allowed_numbers, check_answer
 from agent.compose import assemble, compose
 from agent.llm import JsonCaller, LLMError
 from agent.overrides import check_overrides
 from agent.plan import household_brief, make_plan
 from agent.runner import llm_view, merged_assumptions, run_tools
+from config.loader import load_assumptions
 from horizon.guardrail.guardrail import check_message
 from horizon.intake import wizard
 from horizon.intake.updates import SETTABLE, UpdateRejected, propose_update
+from horizon.observability.audit import build_audit_entry
+from horizon.observability.tracing import NoopTracer
 
 HISTORY_LIMIT = 10          # last 5 exchanges
 FALLBACK_REPLY = ("Sorry, I couldn't put together a reliable answer just now. Please try again "
@@ -74,8 +83,12 @@ class Deps:
     load_stored: Callable[[str], dict]                     # households.profile via RLS
     load_history: Callable[[str, str, int], list[dict]]    # messages via RLS
     save_message: Optional[Callable[..., Any]] = None      # writer.write_message
+    call_judge: Optional[JsonCaller] = None                # Haiku, compliance checks
     classify: Optional[Callable] = None                    # guardrail classifier (Haiku)
     current_year: Optional[int] = None
+    write_audit: Optional[Callable[..., Any]] = None       # writer.write_audit_log
+    tracer: Any = None                                     # Langfuse wrapper (NoopTracer if None)
+    models: dict = field(default_factory=dict)             # model names, for the audit log
 
 
 class TurnState(TypedDict, total=False):
@@ -98,14 +111,46 @@ class TurnState(TypedDict, total=False):
     answer: str
     pending_update: Any
     compliance_feedback: Optional[str]
+    compliance: list                                       # one entry per check, for the audit log
+    compliance_decision: str
     retries: int
     llm_calls: int
     error: Optional[str]
     save_error: Optional[str]
+    audit_error: Optional[str]
+
+
+def _span_view(out: dict) -> dict:
+    """What a node span shows in Langfuse: small, masked, JSON-friendly."""
+    view = {}
+    for k, v in out.items():
+        if k in ("profile", "history", "tool_results"):      # big; tools have their own spans
+            continue
+        if k == "pending_update":
+            view[k] = getattr(v, "confirmation", None)
+        elif k == "overrides":
+            view[k] = v.model_dump(exclude_none=True) if v is not None else None
+        else:
+            view[k] = v
+    return view
 
 
 def build_graph(deps: Deps):
     year = deps.current_year or datetime.now(timezone.utc).year
+    tracer = deps.tracer or NoopTracer()
+
+    def traced(name: str, fn, as_type: str = "span"):
+        """Run a node inside its own Langfuse span."""
+        def wrapper(state: TurnState) -> dict:
+            with tracer.span(name, as_type=as_type) as span:
+                out = fn(state)
+                span.update(output=_span_view(out),
+                            level="ERROR" if out.get("route") == "error" else "DEFAULT")
+                return out
+        return wrapper
+
+    def _tools_ran(state: TurnState) -> list[str]:
+        return [k for k in state.get("tool_results", {}) if k != "levers"]
 
     def fail(state: TurnState, err: Exception) -> dict:
         return {"route": "error", "answer": FALLBACK_REPLY,
@@ -118,7 +163,7 @@ def build_graph(deps: Deps):
         g = check_message(state["message"], **kwargs)
         out = {"route": g.route, "clean_text": g.clean_text, "guardrail_audit": g.audit,
                "pii_notice": g.pii_notice, "llm_calls": 0, "notes": [], "tool_results": {},
-               "retries": 0}
+               "retries": 0, "compliance": []}
         if g.route != "advisor":
             out["answer"] = g.reply
         return out
@@ -167,7 +212,8 @@ def build_graph(deps: Deps):
     def run(state: TurnState) -> dict:
         try:
             results, notes = run_tools(state["profile"], state.get("requested_tools", []), year,
-                                       state.get("overrides"), state.get("tool_results", {}))
+                                       state.get("overrides"), state.get("tool_results", {}),
+                                       tracer=tracer)
         except (ValueError, ValidationError) as e:
             return fail(state, e)
         return {"tool_results": {**state.get("tool_results", {}), **results},
@@ -177,7 +223,9 @@ def build_graph(deps: Deps):
         try:
             r = compose(deps.call_llm, state["clean_text"], state["history"],
                         household_brief(state["profile"]), llm_view(state["tool_results"]),
-                        state.get("notes", []), allow_more_tools=not state.get("more_tools_used"),
+                        state.get("notes", []),
+                        # no extra tools on a compliance retry: fix the answer only
+                        allow_more_tools=not state.get("more_tools_used") and not state.get("retries"),
                         compliance_feedback=state.get("compliance_feedback"))
         except (LLMError, ValidationError) as e:
             return fail(state, e)
@@ -186,24 +234,61 @@ def build_graph(deps: Deps):
             return {"more_tools_used": True, "requested_tools": r.tools, "llm_calls": calls}
         return {"sections": r.sections, "llm_calls": calls}
 
+    def comply(state: TurnState) -> dict:
+        """Checks the FINAL answer, exactly as the user would see it."""
+        if deps.call_judge is None:
+            return fail(state, RuntimeError("no compliance checker configured"))
+        profile = state["profile"]
+        pool = allowed_numbers(state["tool_results"], profile.model_dump(mode="json"),
+                               statement_text(state["history"], state["clean_text"]),
+                               state.get("notes", []), load_assumptions(), year)
+        r = check_answer(state["answer"], judge=deps.call_judge,
+                         retries_used=state.get("retries", 0), question=state["clean_text"],
+                         tool_view=llm_view(state["tool_results"]), notes=state.get("notes", []),
+                         risk_tolerance=profile.risk_tolerance, number_pool=pool,
+                         tools_ran=_tools_ran(state), assumptions=merged_assumptions(state["tool_results"]))
+        log = state.get("compliance", []) + [{
+            "attempt": state.get("retries", 0) + 1, "decision": r.decision,
+            "issues": r.issues, "swaps": r.swaps, "error": r.error}]
+        if r.decision == "pass":
+            return {"answer": r.answer, "compliance": log, "compliance_decision": "pass"}
+        if r.decision == "retry":
+            return {"sections": {}, "compliance_feedback": r.feedback,
+                    "retries": state.get("retries", 0) + 1, "compliance": log,
+                    "compliance_decision": "retry"}
+        return {"route": "error", "answer": FALLBACK_REPLY, "compliance": log,
+                "compliance_decision": "fallback",
+                "error": r.error or "compliance: still failing after retries"}
+
     def build_answer(state: TurnState) -> dict:
-        ran = [k for k in state["tool_results"] if k != "levers"]
-        text = assemble(state["sections"], merged_assumptions(state["tool_results"]), ran)
+        text = assemble(state["sections"], merged_assumptions(state["tool_results"]),
+                        _tools_ran(state))
         if state.get("pii_notice"):
             text += "\n\n" + state["pii_notice"]
         return {"answer": text}
 
     def finish(state: TurnState) -> dict:
-        if deps.save_message is None or state.get("route") == "invalid":
-            return {}
-        try:   # only the masked text is ever stored
-            deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
-                              role="user", content=state["clean_text"])
-            deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
-                              role="assistant", content=state["answer"])
-        except Exception as e:      # the user still gets the answer
-            return {"save_error": type(e).__name__}
-        return {}
+        out: dict = {}
+        if not state.get("message", "").strip():          # empty message: nothing to record
+            return out
+        if deps.save_message is not None and state.get("route") != "invalid":
+            try:   # only the masked text is ever stored
+                deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
+                                  role="user", content=state["clean_text"])
+                deps.save_message(user_id=state["user_id"], thread_id=state["thread_id"],
+                                  role="assistant", content=state["answer"])
+            except Exception as e:      # the user still gets the answer
+                out["save_error"] = type(e).__name__
+        if deps.write_audit is not None:
+            # One audit row for every turn. If it fails, the user still gets the answer
+            # and the failure is recorded in the turn result and in Langfuse.
+            try:
+                entry = build_audit_entry(state, models=deps.models,
+                                          trace_id=tracer.current_trace_id(), start_year=year)
+                deps.write_audit(state["user_id"], entry)
+            except Exception as e:
+                out["audit_error"] = type(e).__name__
+        return out
 
     # --- edges ---------------------------------------------------------------
 
@@ -223,14 +308,18 @@ def build_graph(deps: Deps):
             return "finish"
         return "assemble" if state.get("sections") else "run_tools"
 
+    def after_compliance(state: TurnState) -> str:
+        return "compose" if state.get("compliance_decision") == "retry" else "finish"
+
     g = StateGraph(TurnState)
-    g.add_node("guardrail", guardrail)
-    g.add_node("load_context", load_context)
-    g.add_node("plan", plan)
-    g.add_node("run_tools", run)
-    g.add_node("compose", write)
-    g.add_node("assemble", build_answer)
-    g.add_node("finish", finish)
+    g.add_node("guardrail", traced("guardrail", guardrail, "guardrail"))
+    g.add_node("load_context", traced("load_context", load_context))
+    g.add_node("plan", traced("plan", plan, "agent"))
+    g.add_node("run_tools", traced("run_tools", run, "chain"))
+    g.add_node("compose", traced("compose", write, "agent"))
+    g.add_node("compliance", traced("compliance", comply, "evaluator"))
+    g.add_node("assemble", traced("assemble", build_answer))
+    g.add_node("finish", traced("finish", finish))
     g.add_edge(START, "guardrail")
     g.add_conditional_edges("guardrail", after_guardrail, ["load_context", "finish"])
     g.add_conditional_edges("load_context", after_load, ["plan", "finish"])
@@ -238,15 +327,26 @@ def build_graph(deps: Deps):
     g.add_conditional_edges("run_tools", lambda s: "finish" if s.get("route") == "error"
                             else "compose", ["compose", "finish"])
     g.add_conditional_edges("compose", after_compose, ["assemble", "run_tools", "finish"])
-    g.add_edge("assemble", "finish")
+    g.add_edge("assemble", "compliance")
+    g.add_conditional_edges("compliance", after_compliance, ["compose", "finish"])
     g.add_edge("finish", END)
     return g.compile()
 
 
 def run_turn(deps: Deps, user_id: str, thread_id: str, message: str) -> dict:
-    """One chat turn. user_id MUST come from the authenticated session."""
-    state = build_graph(deps).invoke(
-        {"user_id": user_id, "thread_id": thread_id, "message": message})
+    """One chat turn = one Langfuse trace = one audit_log row.
+    user_id MUST come from the authenticated session."""
+    tracer = deps.tracer or NoopTracer()
+    with tracer.trace("chat_turn", user_id=user_id, session_id=thread_id) as root:
+        state = build_graph(deps).invoke(
+            {"user_id": user_id, "thread_id": thread_id, "message": message})
+        trace_id = tracer.current_trace_id()
+        # Only the masked text goes to Langfuse, never the original message.
+        root.update(input=state.get("clean_text"), output=state.get("answer"),
+                    metadata={"route": state.get("route"), "retries": state.get("retries", 0),
+                              "audit_error": state.get("audit_error"),
+                              "save_error": state.get("save_error")},
+                    level="ERROR" if state.get("route") == "error" else "DEFAULT")
     return {
         "answer": state.get("answer", FALLBACK_REPLY),
         "route": state.get("route"),
@@ -255,21 +355,34 @@ def run_turn(deps: Deps, user_id: str, thread_id: str, message: str) -> dict:
         "plan": state.get("plan"),
         "notes": state.get("notes", []),
         "llm_calls": state.get("llm_calls", 0),
+        "compliance": state.get("compliance", []),
         "guardrail_audit": state.get("guardrail_audit", {}),
         "error": state.get("error"),
         "save_error": state.get("save_error"),
+        "audit_error": state.get("audit_error"),
+        "trace_id": trace_id,
     }
 
 
-def real_deps(supabase_client, current_year: Optional[int] = None) -> Deps:
-    """Wire the graph to Supabase (reads as the user, RLS) and the writer role."""
-    from agent.llm import anthropic_json_caller
+def real_deps(supabase_client, current_year: Optional[int] = None, tracer=None) -> Deps:
+    """Wire the graph to Supabase (reads as the user, RLS), the writer role and Langfuse."""
+    from agent.compliance import COMPLIANCE_MODEL
+    from agent.llm import ADVISOR_MODEL, anthropic_json_caller
     from horizon.db import writer
     from horizon.db.reader import load_household_json, load_recent_messages
+    from horizon.guardrail.classifier import CLASSIFIER_MODEL
+    from horizon.observability.tracing import make_tracer
+    tracer = tracer or make_tracer()
     return Deps(
-        call_llm=anthropic_json_caller(),
+        call_llm=anthropic_json_caller(tracer=tracer, name="sonnet"),
+        call_judge=anthropic_json_caller(model=COMPLIANCE_MODEL, max_tokens=3000,
+                                         tracer=tracer, name="haiku_check"),
         load_stored=lambda uid: load_household_json(supabase_client, uid),
         load_history=lambda uid, tid, n: load_recent_messages(supabase_client, uid, tid, n),
         save_message=writer.write_message,
+        write_audit=writer.write_audit_log,
+        tracer=tracer,
+        models={"advisor": ADVISOR_MODEL, "compliance": COMPLIANCE_MODEL,
+                "classifier": CLASSIFIER_MODEL},
         current_year=current_year,
     )

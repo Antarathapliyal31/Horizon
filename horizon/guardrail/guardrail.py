@@ -3,7 +3,8 @@ horizon/guardrail/guardrail.py — the input guardrail: runs on every chat messa
 
 Order (each step uses the output of the one before):
   1. Length check (code): empty or over 2,000 characters -> fixed reply, no LLM call.
-  2. Mask PII (Presidio, code): account / card / SSN numbers -> [REDACTED].
+  2. Mask PII (Presidio, code): account / card / SSN numbers -> typed placeholders
+     like <US_BANK_NUMBER> or <US_SSN> (as in the Abilify project).
      Everything after this only ever sees the masked text.
   3. Crisis backup list (code): explicit phrases like "kill myself" go straight to
      the crisis reply, even if the classifier is down, and skip the LLM call.

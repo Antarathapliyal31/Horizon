@@ -4,7 +4,8 @@ horizon/guardrail/pii.py — mask sensitive numbers with Presidio before anythin
 Runs FIRST on every chat message: before the classifier (an LLM), the advisor,
 Langfuse, the audit log and the messages table. The original text is never stored.
 
-Only these entity types are masked. Names (PERSON), dates, money amounts and
+Each masked item becomes a typed placeholder like <US_SSN> or <US_BANK_NUMBER>
+(the same approach as the Abilify project). Only these entity types are masked. Names (PERSON), dates, money amounts and
 ages are deliberately NOT masked, because the plan needs them ("Sam's income
 is 200k", "retire at 60").
 
@@ -17,15 +18,46 @@ Setup:  pip install presidio-analyzer presidio-anonymizer
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-PLACEHOLDER = "[REDACTED]"
 SCORE_THRESHOLD = 0.4
 ENTITIES = [
     "US_SSN", "US_ITIN", "CREDIT_CARD", "US_BANK_NUMBER", "IBAN_CODE",
     "US_PASSPORT", "US_DRIVER_LICENSE", "EMAIL_ADDRESS", "PHONE_NUMBER",
 ]
+
+
+# Typed placeholders, as in the Abilify project: "<US_SSN>", "<US_BANK_NUMBER>", ...
+# The LLMs still understand the sentence ("My account number is <US_BANK_NUMBER>"),
+# but the number itself never leaves this function.
+PLACEHOLDER_RE = re.compile(r"<(" + "|".join(ENTITIES) + r")>")
+
+
+# When two types claim the same characters, the more specific financial ID wins.
+# (Presidio only reports a bank number at our threshold when a word like "account"
+# is nearby, so "call me at 609-555-0134" stays a phone number.)
+_PRIORITY = {"US_SSN": 0, "CREDIT_CARD": 0, "US_BANK_NUMBER": 0, "IBAN_CODE": 0,
+             "US_ITIN": 1, "US_PASSPORT": 1, "US_DRIVER_LICENSE": 1,
+             "EMAIL_ADDRESS": 2, "PHONE_NUMBER": 2}
+
+
+def _resolve_overlaps(results: list) -> list:
+    kept: list = []
+    for r in sorted(results, key=lambda r: (_PRIORITY.get(r.entity_type, 3), -r.score)):
+        if all(r.end <= k.start or r.start >= k.end for k in kept):
+            kept.append(r)
+    return kept
+
+
+def placeholder(entity: str) -> str:
+    return f"<{entity}>"
+
+
+def strip_placeholders(text: str) -> str:
+    """Drop the placeholders, so the scope classifier sees only the actual question."""
+    return re.sub(r"\s{2,}", " ", PLACEHOLDER_RE.sub("", text)).strip()
 
 
 @dataclass
@@ -69,8 +101,9 @@ def mask_pii(text: str) -> MaskResult:
                                score_threshold=SCORE_THRESHOLD)
     if not results:
         return MaskResult(text)
+    results = _resolve_overlaps(results)
     out = anonymizer.anonymize(
         text=text, analyzer_results=results,
-        operators={"DEFAULT": OperatorConfig("replace", {"new_value": PLACEHOLDER})})
+        operators={e: OperatorConfig("replace", {"new_value": placeholder(e)}) for e in ENTITIES})
     types = sorted({r.entity_type for r in results})
     return MaskResult(out.text, types)

@@ -25,10 +25,14 @@ def _turn(message, history=None, single=False):
     from tests.test_finance_tools import _family, _k401_household
     profile = _k401_household(risk_tolerance="balanced") if single else _family()
     stored = profile.model_dump(mode="json")
-    deps = Deps(call_llm=anthropic_json_caller(), load_stored=lambda uid: stored,
+    from agent.compliance import COMPLIANCE_MODEL
+    deps = Deps(call_llm=anthropic_json_caller(),
+                call_judge=anthropic_json_caller(model=COMPLIANCE_MODEL, max_tokens=3000),
+                load_stored=lambda uid: stored,
                 load_history=lambda uid, tid, n: history or [], current_year=2026)
     out = run_turn(deps, UID, "live-thread", message)
-    print(f"\n--- {message}\nplan: {out['plan']}\nnotes: {out['notes']}\n{out['answer']}")
+    print(f"\n--- {message}\nplan: {out['plan']}\nnotes: {out['notes']}\n"
+          f"compliance: {out['compliance']}\n{out['answer']}")
     assert out["error"] is None, out["error"]
     return out
 

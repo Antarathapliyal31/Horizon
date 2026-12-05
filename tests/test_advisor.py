@@ -15,7 +15,7 @@ from tests.test_finance_tools import _family
 
 UID = "e7e2e1f3-eb3c-4f66-bfac-ac059dfa4473"
 TID = "thread-1"
-ANSWER = {"direct_answer": "You have about a 59.6% chance.", "what_it_means": "Meaning.",
+ANSWER = {"direct_answer": "Here's what I found.", "what_it_means": "Meaning.",
           "what_you_can_change": "Retire later.", "warnings": ""}
 
 
@@ -77,11 +77,26 @@ def _classify(distress="none", scope="in_scope", reason=None):
     return lambda text: Classification(scope=scope, out_of_scope_reason=reason, distress=distress)
 
 
-def turn(llm, message, store=None, classify=None):
+class FakeJudge:
+    """Compliance's two Haiku checks: passes everything unless told otherwise."""
+    def __init__(self, grounding=None, policy=None, error=None):
+        self.grounding = grounding or {"unsupported_claims": [], "answers_the_question": True}
+        self.policy = policy or {"promises": [], "product_picks": [], "risk_mismatch": [],
+                                 "specific_tax_or_legal": []}
+        self.error, self.calls = error, []
+
+    def __call__(self, system, content, schema):
+        self.calls.append({"system": system, "content": content, "schema": schema})
+        if self.error:
+            raise self.error
+        return self.grounding if "unsupported_claims" in schema["properties"] else self.policy
+
+
+def turn(llm, message, store=None, classify=None, judge=None):
     store = store or Store()
-    deps = Deps(call_llm=llm, load_stored=store.load, load_history=store.load_history,
-                save_message=store.save_message, classify=classify or _classify(),
-                current_year=2026)
+    deps = Deps(call_llm=llm, call_judge=judge or FakeJudge(), load_stored=store.load,
+                load_history=store.load_history, save_message=store.save_message,
+                classify=classify or _classify(), current_year=2026)
     return run_turn(deps, UID, TID, message), store
 
 
@@ -97,7 +112,7 @@ def test_projection_question_runs_tools_and_writes_in_two_calls():
     assert set(out["tool_results"]) == {"retirement_projection", "monte_carlo", "levers"}
     assert len(out["tool_results"]["levers"]) == 3
     a = out["answer"]
-    assert a.startswith("You have about a 59.6% chance.")
+    assert a.startswith("Here's what I found.")
     assert "**Assumptions**" in a and "Stock return" in a and DISCLAIMER in a
     assert a.index("**Assumptions**") < a.index("**What you can change**")
 
@@ -131,7 +146,7 @@ def test_messages_are_saved_masked_after_the_turn():
     out, store = turn(llm, "my account number is 12345678901, what's our net worth?")
     roles = [s[2] for s in store.saved]
     assert roles == ["user", "assistant"]
-    assert "12345678901" not in store.saved[0][3] and "[REDACTED]" in store.saved[0][3]
+    assert "12345678901" not in store.saved[0][3] and "<US_BANK_NUMBER>" in store.saved[0][3]
     assert "12345678901" not in llm.calls[0]["content"]
     assert out["answer"].endswith(PII_NOTICE)
 
@@ -256,7 +271,7 @@ def test_saving_messages_failing_does_not_lose_the_answer():
         raise ConnectionError("db down")
     store.save_message = broken
     out, _ = turn(FakeLLM(plan(), write()), "hello", store)
-    assert out["answer"].startswith("You have") and out["save_error"] == "ConnectionError"
+    assert out["answer"].startswith("Here") and out["save_error"] == "ConnectionError"
 
 
 
