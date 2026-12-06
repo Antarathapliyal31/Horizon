@@ -476,3 +476,13 @@ def test_grounding_check_sees_the_household_profile():
     assert "<household_profile>" in grounding["content"] and "Riya" in grounding["content"]
     policy = next(c for c in judge.calls if "promises" in c["schema"]["properties"])
     assert "<household_profile>" not in policy["content"]
+
+
+def test_crisis_is_answered_even_while_the_profile_is_incomplete():
+    """Chat works during onboarding: safety comes before the intake check."""
+    for message, classify, route in [
+            ("I want to kill myself", None, "crisis"),
+            ("I lost my job and can't pay rent", _classify(distress="financial_hardship"),
+             "hardship")]:
+        out, store = turn(FakeLLM(), message, Store(stored={}), classify=classify)
+        assert out["route"] == route and out["answer"] != FINISH_PROFILE_REPLY

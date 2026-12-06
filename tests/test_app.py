@@ -70,6 +70,11 @@ def _app(fake: Fake, logged_in=True) -> AppTest:
     return at.run()
 
 
+def _form_title(at):
+    """The wizard's page title (the chat column has its own 'Chat' subheader)."""
+    return next(h.value for h in at.subheader if h.value != "Chat")
+
+
 def _button(at, label):
     return next(b for b in at.button if b.label == label)
 
@@ -95,7 +100,7 @@ def test_login_sets_user_from_auth_and_opens_the_wizard():
     at.text_input(key="login_password").input("pw")
     _button(at, "Log in").click().run()
     assert at.session_state["user_id"] == UID
-    assert at.subheader[0].value == "About you"
+    assert _form_title(at) == "About you"
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +131,7 @@ def test_wizard_next_saves_a_draft_and_shows_the_next_page():
     assert "Step 1 of" in at.get("progress")[0].proto.text
     _fill_about_you(at)
     _button(at, "Next").click().run()
-    assert at.subheader[0].value == "Savings"           # single: no partner page
+    assert _form_title(at) == "Savings"           # single: no partner page
     assert fake.stored["draft"]["answers"]["m0_name"] == "Sam"
 
 
@@ -139,7 +144,7 @@ def test_debts_page_draws_each_debt_on_one_row_and_saves():
     fake = Fake(stored={"draft": {"answers": answers}})
     at = _app(fake)
     assert not at.exception
-    assert at.subheader[0].value == "Your debts"
+    assert _form_title(at) == "Your debts"
     assert len(at.columns) >= 12                         # 4 debts x 3 boxes (+ buttons)
     for fid in ("mortgage", "student_loan", "credit_card"):
         for part in ("balance", "payment", "rate"):
@@ -149,18 +154,33 @@ def test_debts_page_draws_each_debt_on_one_row_and_saves():
     at.number_input(key="w-debts-car_loan_rate").set_value(7.0)
     _button(at, "Next").click().run()
     assert not at.exception
-    assert at.subheader[0].value == "Retirement goals"
+    assert _form_title(at) == "Retirement goals"
     assert fake.stored["draft"]["answers"]["car_loan_balance"] == 20000
 
 
 def test_old_profile_is_asked_about_debts_on_login():
     fake = Fake(stored=_family(debts=None).model_dump(mode="json"))
     at = _app(fake)
-    assert at.subheader[0].value == "A few details are missing"
+    assert _form_title(at) == "A few details are missing"
     at.selectbox(key="w-gaps-has_debts").set_value("no")
     _button(at, "Finish").click().run()
     assert not at.exception
     assert fake.stored["debts"] == []
+
+
+def test_chat_works_while_the_profile_is_incomplete():
+    """A new user can write before finishing the form: every message still goes through
+    the guardrail (crisis / hardship replies); planning questions get 'finish your profile'."""
+    fake = Fake(turn_out={"route": "crisis", "answer": "Please call or text 988 now."})
+    at = _app(fake)
+    assert _form_title(at) == "About you"
+    assert any("Fill in your profile" in m.markdown[0].value for m in at.chat_message)
+    at.chat_input(key="chat_input").set_value("I don't want to live anymore").run()
+    assert not at.exception
+    assert fake.turns and fake.turns[0][0] == UID
+    assert any("988" in m.markdown[0].value for m in at.chat_message)
+    assert _form_title(at) == "About you"               # the form is still there, unchanged
+    assert fake.stored == {}                             # nothing saved to the profile
 
 
 # ---------------------------------------------------------------------------

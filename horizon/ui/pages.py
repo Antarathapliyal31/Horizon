@@ -22,6 +22,10 @@ from horizon.ui.services import AuthError, Services, new_thread_id
 
 WELCOME = ("Hi! I'm Horizon. Ask me anything about your plan, for example "
            "\"Are we on track?\", \"What's our net worth?\" or \"What if we spend $55K a year?\"")
+# While the profile is incomplete the chat still works: every message goes through the
+# guardrail (crisis and hardship replies), and planning questions get "finish your profile".
+ONBOARDING_WELCOME = ("Hi! I'm Horizon. Fill in your profile on the right so I can plan with "
+                      "your real numbers. You can still write to me here at any time.")
 DISCLAIMER = ("Horizon is an educational planning tool, not a licensed financial advisor. "
               "Projections are estimates, not guarantees.")
 SEVERITY = {"high": ":red[**High**]", "medium": ":orange[**Medium**]", "low": ":gray[**Low**]"}
@@ -94,7 +98,11 @@ def _auth(fn, email: str, password: str) -> None:
 # ---------------------------------------------------------------------------
 
 def ensure_profile(svc: Services, user_id: str):
-    """Return the complete profile, or draw the wizard and return None."""
+    """Return the complete profile, or draw the onboarding screen and return None.
+
+    Onboarding = the same two columns as the main page: chat on the left (so a person
+    in crisis is never blocked by a form), the wizard or missing-details page on the right.
+    """
     if st.session_state.get("profile") is not None:
         return st.session_state["profile"]
     result = st.session_state.get("intake_result") or svc.intake(user_id).current()
@@ -102,7 +110,12 @@ def ensure_profile(svc: Services, user_id: str):
         st.session_state["profile"] = result.profile
         st.session_state.pop("intake_result", None)
         return result.profile
-    _render_wizard(svc, user_id, result)
+    _sidebar(svc, None)
+    chat_col, form_col = st.columns([3, 2], gap="large")
+    with form_col:
+        _render_wizard(svc, user_id, result)
+    with chat_col:
+        render_chat(svc, user_id, welcome=ONBOARDING_WELCOME)
     return None
 
 
@@ -128,7 +141,6 @@ def _field_widget(f, key: str):
 
 def _render_wizard(svc: Services, user_id: str, result) -> None:
     page = result.page
-    st.title("Horizon")
     if page.id == "gaps":
         st.subheader("A few details are missing")
         st.caption("Fill these in and you're ready to go.")
@@ -185,10 +197,12 @@ def render_main(svc: Services, user_id: str, profile) -> None:
 
 
 def _sidebar(svc: Services, profile) -> None:
+    """profile is None while onboarding: no names yet."""
     with st.sidebar:
         st.title("Horizon")
         st.caption(st.session_state.get("email", ""))
-        st.write(" and ".join(m.name for m in profile.members))
+        if profile is not None:
+            st.write(" and ".join(m.name for m in profile.members))
         if st.button("New chat", key="new_chat", **_wide(st.button)):
             st.session_state["thread_id"] = new_thread_id()
             for k in ("history", "details", "pending"):
@@ -204,7 +218,7 @@ def _sidebar(svc: Services, profile) -> None:
 # Chat
 # ---------------------------------------------------------------------------
 
-def render_chat(svc: Services, user_id: str) -> None:
+def render_chat(svc: Services, user_id: str, welcome: str = WELCOME) -> None:
     st.subheader("Chat")
     if "thread_id" not in st.session_state:
         st.session_state["thread_id"] = svc.latest_thread(user_id) or new_thread_id()
@@ -217,7 +231,7 @@ def render_chat(svc: Services, user_id: str) -> None:
     box = st.container(height=580)
     with box:
         if not history:
-            st.chat_message("assistant").markdown(show(WELCOME))
+            st.chat_message("assistant").markdown(show(welcome))
         for m in history:
             st.chat_message(m["role"]).markdown(show(m["content"]))
         if st.session_state.get("details"):
