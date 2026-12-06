@@ -111,6 +111,7 @@ class TurnState(TypedDict, total=False):
     answer: str
     pending_update: Any
     compliance_feedback: Optional[str]
+    previous_sections: Optional[dict]
     compliance: list                                       # one entry per check, for the audit log
     compliance_decision: str
     retries: int
@@ -193,6 +194,12 @@ def build_graph(deps: Deps):
         tools = list(p.tools)
         if overrides is not None and "what_if" not in tools:
             tools.append("what_if")
+        if overrides is None and p.what_if and not override_notes:
+            # every what-if value was the household's current one: answer with the normal
+            # projection instead of a what-if that changes nothing
+            tools = [t for t in tools if t != "what_if"]
+            if "monte_carlo" not in tools:
+                tools.append("monte_carlo")
 
         out = {"plan": p.model_dump(), "overrides": overrides, "requested_tools": tools,
                "llm_calls": state["llm_calls"] + 1}
@@ -226,7 +233,8 @@ def build_graph(deps: Deps):
                         state.get("notes", []),
                         # no extra tools on a compliance retry: fix the answer only
                         allow_more_tools=not state.get("more_tools_used") and not state.get("retries"),
-                        compliance_feedback=state.get("compliance_feedback"))
+                        compliance_feedback=state.get("compliance_feedback"),
+                        previous_sections=state.get("previous_sections"))
         except (LLMError, ValidationError) as e:
             return fail(state, e)
         calls = state["llm_calls"] + 1
@@ -246,14 +254,17 @@ def build_graph(deps: Deps):
                          retries_used=state.get("retries", 0), question=state["clean_text"],
                          tool_view=llm_view(state["tool_results"]), notes=state.get("notes", []),
                          risk_tolerance=profile.risk_tolerance, number_pool=pool,
-                         tools_ran=_tools_ran(state), assumptions=merged_assumptions(state["tool_results"]))
+                         tools_ran=_tools_ran(state), assumptions=merged_assumptions(state["tool_results"]),
+                         household=profile.model_dump(mode="json", exclude_none=True))
         log = state.get("compliance", []) + [{
             "attempt": state.get("retries", 0) + 1, "decision": r.decision,
             "issues": r.issues, "swaps": r.swaps, "error": r.error}]
         if r.decision == "pass":
             return {"answer": r.answer, "compliance": log, "compliance_decision": "pass"}
         if r.decision == "retry":
-            return {"sections": {}, "compliance_feedback": r.feedback,
+            # keep the rejected draft so the retry EDITS it instead of rewriting from scratch
+            return {"sections": {}, "previous_sections": state["sections"],
+                    "compliance_feedback": r.feedback,
                     "retries": state.get("retries", 0) + 1, "compliance": log,
                     "compliance_decision": "retry"}
         return {"route": "error", "answer": FALLBACK_REPLY, "compliance": log,
@@ -334,13 +345,14 @@ def build_graph(deps: Deps):
 
 
 def run_turn(deps: Deps, user_id: str, thread_id: str, message: str,
-             on_step: Optional[Callable[[str, dict], None]] = None) -> dict:
+             on_step: Optional[Callable[[str, dict], None]] = None,
+             trace_tags: Optional[list] = None) -> dict:
     """One chat turn = one Langfuse trace = one audit_log row.
     user_id MUST come from the authenticated session.
     on_step(node_name, update) is called as each step finishes, so the UI can show
     live progress ("Running the numbers...") instead of a silent spinner."""
     tracer = deps.tracer or NoopTracer()
-    with tracer.trace("chat_turn", user_id=user_id, session_id=thread_id) as root:
+    with tracer.trace("chat_turn", user_id=user_id, session_id=thread_id, tags=trace_tags) as root:
         state: dict = {}
         for mode, chunk in build_graph(deps).stream(
                 {"user_id": user_id, "thread_id": thread_id, "message": message},

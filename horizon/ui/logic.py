@@ -17,36 +17,23 @@ from typing import Optional
 
 import pandas as pd
 
-from config.loader import load_assumptions
 from models.profile import HouseholdProfile
 from tools.balance_sheet import balance_sheet
 from tools.engine import settings_from_config
 from tools.monte_carlo import monte_carlo
 from tools.plan_checker import plan_checker
 from tools.retirement_projection import retirement_projection
-from tools.what_if import INVESTED_TYPES, WhatIfOverrides, apply_overrides
+from tools.what_if import WhatIfOverrides, apply_overrides, current_stocks_pct
 
 
 def baseline(profile: HouseholdProfile, year: int) -> dict:
     settings = settings_from_config()
-    out = {"balance_sheet": balance_sheet(profile),
+    out = {"balance_sheet": balance_sheet(profile, year),
            "plan_checker": plan_checker(profile, year, settings)}
     if profile.retirement_spending_goal is not None:
         out["retirement_projection"] = retirement_projection(profile, year, settings)
         out["monte_carlo"] = monte_carlo(profile, year, settings)
     return out
-
-
-def current_stocks_pct(profile: HouseholdProfile) -> float:
-    """Balance-weighted stock % of the invested accounts (default mix if unknown)."""
-    default = float(load_assumptions()["default_holdings"]["stocks"])
-    total = weighted = 0.0
-    for a in profile.accounts:
-        if a.type in INVESTED_TYPES and a.balance > 0:
-            pct = a.holdings.stocks if a.holdings is not None else default
-            total += a.balance
-            weighted += a.balance * pct
-    return round(weighted / total) if total else default
 
 
 def slider_scenario(profile: HouseholdProfile, year: int, *, spending: float,

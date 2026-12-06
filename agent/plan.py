@@ -70,9 +70,9 @@ class Plan(BaseModel):
 
 
 TOOL_DESCRIPTIONS = """\
-- balance_sheet: net worth today; accounts grouped into cash, taxable, pre-tax and Roth.
+- balance_sheet: net worth today; accounts grouped into cash, taxable, pre-tax and Roth, minus debts (each loan's balance, rate, payment and payoff year).
 - cash_flow: year by year until retirement: income, taxes, expenses, goals, mortgage, \
-surplus or shortage. Use for "can we afford X by year Y?" and budget questions.
+loan payments, surplus or shortage. Use for "can we afford X by year Y?" and budget questions.
 - retirement_projection: one average-returns path: balance at retirement, whether the money \
 lasts to the end of the plan, and the year and ages it runs out.
 - monte_carlo: 1,000 random market paths: the chance the money lasts. Use for \
@@ -98,6 +98,8 @@ Rules:
   {{"op": "set", "path": "<path>", "value": <value>}} where path is one of: {{paths}}
   {{"op": "add_goal", "goal": {{"name", "type", "target_year", "amount", "down_payment_pct", "mortgage_rate" (decimal, 0.065), "mortgage_term_years"}}}}
   {{"op": "add_expense", "expense": {{"name", "yearly_amount", "start_year", "end_year"}}}}
+  {{"op": "add_debt", "debt": {{"name", "type" (mortgage, student_loan, car_loan, credit_card, other), "balance", "rate" (decimal, 0.07), "monthly_payment"}}}} for a loan they already have that is not in <household> debts yet; to change a debt that is listed, use "set" with debts.<name>.balance / monthly_payment / rate (decimal).
+  {{"op": "remove_debt", "name": "<debt name from <household>>"}} when they say a listed debt is paid off.
   A what-if question ("what if I made 200k?") is NOT an update.
 - Who is "I": if marital_status is single, "I", "me" and "my" always mean the only member; \
 never ask. If it is a couple and the user says "I"/"my" about something that belongs to one \
@@ -124,6 +126,19 @@ _GOAL = {
         "mortgage_term_years": {"type": "integer"},
     },
     "required": ["name", "type", "target_year", "amount"],
+    "additionalProperties": False,
+}
+_DEBT = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string"},
+        "type": {"type": "string",
+                 "enum": ["mortgage", "student_loan", "car_loan", "credit_card", "other"]},
+        "balance": {"type": "number"},
+        "rate": {"type": "number"},
+        "monthly_payment": {"type": "number"},
+    },
+    "required": ["name", "type", "balance", "rate", "monthly_payment"],
     "additionalProperties": False,
 }
 _EXPENSE = {
@@ -162,11 +177,14 @@ PLAN_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "op": {"type": "string", "enum": ["set", "add_goal", "add_expense"]},
+                    "op": {"type": "string", "enum": ["set", "add_goal", "add_expense",
+                                                      "add_debt", "remove_debt"]},
                     "path": {"type": "string"},
                     "value": {"type": ["number", "string"]},
                     "goal": _GOAL,
                     "expense": _EXPENSE,
+                    "debt": _DEBT,
+                    "name": {"type": "string", "description": "remove_debt only."},
                 },
                 "required": ["op"],
                 "additionalProperties": False,
@@ -191,6 +209,9 @@ def household_brief(profile: HouseholdProfile) -> dict:
                   for g in profile.goals],
         "has_retirement_spending_goal": profile.retirement_spending_goal is not None,
         "risk_tolerance": profile.risk_tolerance,
+        # null = debts never asked; [] = no debts
+        "debts": (None if profile.debts is None
+                  else [{"name": d.name, "type": d.type} for d in profile.debts]),
     }
 
 

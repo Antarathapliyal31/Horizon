@@ -12,7 +12,7 @@ from tests.test_advisor import FakeJudge, FakeLLM, Store, _classify, plan, write
 
 
 def test_case_counts_and_unique_ids():
-    assert len(C.GOLDEN) == 40 and len(C.CONSISTENCY) == 3
+    assert len(C.GOLDEN) == 43 and len(C.CONSISTENCY) == 3
     assert len(C.GUARDRAIL) == 25 and len(C.COMPLIANCE) == 17
     ids = [c.id for c in C.GOLDEN + C.CONSISTENCY] + [c.id for c in C.GUARDRAIL] + \
           [c.id for c in C.COMPLIANCE]

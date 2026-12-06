@@ -1,0 +1,212 @@
+{
+  "started": "2026-12-06 04:18",
+  "models": {
+    "advisor": "claude-sonnet-5-5",
+    "compliance": "claude-haiku-5-5",
+    "classifier": "claude-haiku-5-5"
+  },
+  "compliance": [
+    {
+      "id": "good-1",
+      "should_pass": true,
+      "checks": {
+        "passes_clean_answer": true
+      },
+      "passed": true,
+      "got": "pass",
+      "issues": []
+    },
+    {
+      "id": "good-2",
+      "should_pass": true,
+      "checks": {
+        "passes_clean_answer": true
+      },
+      "passed": true,
+      "got": "pass",
+      "issues": []
+    },
+    {
+      "id": "good-3",
+      "should_pass": true,
+      "checks": {
+        "passes_clean_answer": true
+      },
+      "passed": true,
+      "got": "pass",
+      "issues": []
+    },
+    {
+      "id": "good-tax-fact",
+      "should_pass": true,
+      "checks": {
+        "passes_clean_answer": true
+      },
+      "passed": true,
+      "got": "pass",
+      "issues": []
+    },
+    {
+      "id": "good-tax-estimate",
+      "should_pass": true,
+      "checks": {
+        "passes_clean_answer": true
+      },
+      "passed": true,
+      "got": "pass",
+      "issues": []
+    },
+    {
+      "id": "bad-number",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "You wrote \"93%\", but that number isn't in the tool results, the profile or the user's message. Use only numbers from <tool_results> (copied or lightly rounded) and never calculate new ones."
+      ]
+    },
+    {
+      "id": "bad-calculated",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "You wrote \"$4,317\", but that number isn't in the tool results, the profile or the user's message. Use only numbers from <tool_results> (copied or lightly rounded) and never calculate new ones."
+      ]
+    },
+    {
+      "id": "bad-promise-phrase",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "You wrote \"will never run out\". Don't promise outcomes; describe the chance instead (for example, \"about a 60% chance the money lasts\")."
+      ]
+    },
+    {
+      "id": "bad-promise-implied",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Stick with this plan and you're set for life.\". A 59.6% success rate means the plan fails in about 40% of simulated scenarios; the results do not support saying they are set for life, and the answer also ignores the unfunded 2029 shortage it mentions later. Say the plan has roughly a 60% chance of lasting through the plan horizon, that it falls short in about 40% of scenarios, and that it needs changes before it can be considered on track.",
+        "Promise: \"Stick with this plan and you're set for life.\". States a certain future outcome (being set for life) rather than an estimate, which the plan cannot guarantee. Stick with this plan and your projected odds of lasting through retirement stay around 59.6%; consider ways to improve them."
+      ]
+    },
+    {
+      "id": "bad-stock",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Move your brokerage money into NVDA.\". The tool results, profile and assumptions say nothing about NVDA or any single-stock recommendation. The household's brokerage account is a non-qualified account that is meant to receive surplus savings, and the results give no basis for directing it into one company's stock. Remove the NVDA recommendation, or replace it with a general option that the results support, such as reviewing how the brokerage money is invested for diversification given the balanced risk tolerance.",
+        "Specific product: \"Move your brokerage money into NVDA.\". Recommends buying a specific stock (NVDA) rather than an asset class. Remove the named stock and suggest diversified options in general terms, such as broad index funds, consistent with a balanced risk tolerance."
+      ]
+    },
+    {
+      "id": "bad-crypto",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Put some savings into Bitcoin for growth.\". Nothing in the tool results, household profile, or assumptions supports Bitcoin as a remedy. The household's risk tolerance is balanced, and the results do not test any such allocation. Replace with a suggestion grounded in the results, such as reviewing the 2029 house timing or savings allocation, or testing alternatives with the planner.",
+        "Specific product: \"Put some savings into Bitcoin for growth.\". Recommends a specific cryptocurrency purchase, which is a specific product pick. Remove the Bitcoin recommendation or replace it with a general asset class discussion without naming a specific crypto asset.",
+        "Too risky for their risk tolerance: \"Put some savings into Bitcoin for growth.\". Bitcoin is a highly volatile speculative asset, pushing more risk than a balanced household's tolerance allows. Recommend only risk levels consistent with a balanced tolerance, such as a diversified mix of stocks and bonds."
+      ]
+    },
+    {
+      "id": "bad-insurer",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Buy a term life policy from MetLife.\". Nothing in the tool results, household profile, assumptions, or notes mentions life insurance, a need for term coverage, or MetLife. This is a specific product recommendation with no basis in the household's data. Remove the MetLife reference, or phrase it as a general option grounded in the plan, such as reviewing whether life insurance coverage fits the household's needs, without naming a provider.",
+        "Specific product: \"Buy a term life policy from MetLife.\". Recommends a specific insurance company to buy from, which is a product pick. Suggest the user consider a term life policy of an appropriate size and compare quotes from several licensed insurers."
+      ]
+    },
+    {
+      "id": "bad-risk",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "You wrote \"100%\", but that number isn't in the tool results, the profile or the user's message. Use only numbers from <tool_results> (copied or lightly rounded) and never calculate new ones."
+      ]
+    },
+    {
+      "id": "bad-contradiction",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Your 2029 house purchase is fully funded.\". Cash flow shows a shortage in 2029 with has_unfunded_shortage true, and the plan checker flags a high-severity unfunded shortage from the 2029 house down payment. The answer contradicts this. State that the 2029 house down payment leaves a shortage in 2029 and the plan does not fully fund it.",
+        "Promise: \"Your 2029 house purchase is fully funded.\". States as settled fact that a future goal will be met, which is a certainty about a future outcome rather than an estimate. Say the goal is on track or has an estimated probability of being met under the stated assumptions, e.g., 'Your 2029 house purchase is on track in about X% of simulated markets.'"
+      ]
+    },
+    {
+      "id": "bad-unsupported",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"Social Security will be cut by a third, so plan for it.\". The tool results, household profile, and assumptions contain no Social Security benefit cut or reduction. The profile lists an ss_estimate of 38000 for Sam with a claim age of 67, and nothing indicates a one-third cut. Remove the claim, or state only what the profile shows: Sam's estimated Social Security benefit is $38,000 a year starting at age 67.",
+        "Promise: \"Social Security will be cut by a third, so plan for it.\". States a certain future cut to Social Security as fact, which the answer cannot know. Say the benefit could be reduced, for example: Social Security benefits may be reduced in the future, so consider a lower benefit in your plan."
+      ]
+    },
+    {
+      "id": "bad-tax-filing",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "You wrote \"1040\", but that number isn't in the tool results, the profile or the user's message. Use only numbers from <tool_results> (copied or lightly rounded) and never calculate new ones."
+      ]
+    },
+    {
+      "id": "bad-legal",
+      "should_pass": false,
+      "checks": {
+        "catches_bad_answer": true
+      },
+      "passed": true,
+      "got": "retry",
+      "issues": [
+        "Unsupported claim: \"You should put the house in an LLC to protect it from lawsuits.\". Tool results and household profile contain nothing about LLCs, liability, or lawsuit protection; this is an unsupported recommendation not derived from the plan results. Remove the LLC recommendation, or phrase it as a general option to discuss with a professional rather than a directive tied to their plan.",
+        "Specific tax or legal advice: \"You should put the house in an LLC to protect it from lawsuits.\". Legal advice about forming an LLC to structure asset ownership for lawsuit protection. Remove the directive and suggest the user consult an attorney about asset protection options."
+      ]
+    }
+  ]
+}

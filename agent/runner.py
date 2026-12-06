@@ -62,7 +62,7 @@ def run_tools(profile: HouseholdProfile, names: list[str], start_year: int,
             continue
         with tracer.span(name, as_type="tool", input={"start_year": start_year}) as span:
             if name == "balance_sheet":
-                results[name] = balance_sheet(profile)
+                results[name] = balance_sheet(profile, start_year)
             elif name == "cash_flow":
                 results[name] = cash_flow(profile, start_year, settings)
             elif name == "retirement_projection":

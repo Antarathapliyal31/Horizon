@@ -93,10 +93,34 @@ def apply_overrides(profile: HouseholdProfile, o: WhatIfOverrides,
     return new_profile, settings, changes
 
 
+def current_stocks_pct(profile: HouseholdProfile) -> float:
+    """Balance-weighted stock % of the invested accounts (default mix if unknown)."""
+    from config.loader import load_assumptions
+    default = float(load_assumptions()["default_holdings"]["stocks"])
+    total = weighted = 0.0
+    for a in profile.accounts:
+        if a.type in INVESTED_TYPES and a.balance > 0:
+            pct = a.holdings.stocks if a.holdings is not None else default
+            total += a.balance
+            weighted += a.balance * pct
+    return round(weighted / total) if total else default
+
+
+def _merge_assumptions(*results: dict) -> list[dict]:
+    seen, out = set(), []
+    for r in results:
+        for a in r.get("assumptions", []):
+            if a["name"] not in seen:
+                seen.add(a["name"])
+                out.append(a)
+    return out
+
+
 def _snapshot(profile: HouseholdProfile, start_year: int, settings: Settings) -> dict:
     proj = retirement_projection(profile, start_year, settings)
     mc = monte_carlo(profile, start_year, settings)
     return {
+        "_assumptions": _merge_assumptions(proj, mc),
         "success_rate": mc["success_rate"],
         "lasts_through_plan_end": proj["lasts_through_plan_end"],
         "money_runs_out_ages": proj["money_runs_out_ages"],
@@ -113,7 +137,13 @@ def what_if(profile: HouseholdProfile, overrides: WhatIfOverrides, start_year: i
     new_profile, new_settings, changes = apply_overrides(profile, overrides, settings)
     before = _snapshot(profile, start_year, settings) if profile.retirement_spending_goal else None
     after = _snapshot(new_profile, start_year, new_settings)
-    return {"tool": "what_if", "changes": changes, "before": before, "after": after}
+    # The what-if reruns the projection and Monte Carlo, so it carries their assumptions
+    # (with the changed values, e.g. inflation 4%) for the answer's Assumptions section.
+    assumptions = after.pop("_assumptions")
+    if before is not None:
+        before.pop("_assumptions", None)
+    return {"tool": "what_if", "changes": changes, "before": before, "after": after,
+            "assumptions": assumptions}
 
 
 def standard_levers(profile: HouseholdProfile, start_year: int = 2026,

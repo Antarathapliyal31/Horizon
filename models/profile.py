@@ -95,6 +95,52 @@ class Goal(BaseModel):
     mortgage_term_years: Optional[int] = Field(default=None, ge=1, le=50)
 
 
+DebtType = Literal["mortgage", "student_loan", "car_loan", "credit_card", "other"]
+
+
+class Debt(BaseModel):
+    """A loan the household already has. Payments are fixed dollar amounts
+    (they don't grow with inflation); the projection pays them until the
+    balance reaches $0."""
+    name: str
+    type: DebtType
+    balance: float = Field(ge=0)                                # amount still owed today
+    rate: float = Field(ge=0.0, le=0.40)                       # yearly interest, decimal
+    monthly_payment: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def payment_covers_interest(self) -> Debt:
+        if self.balance > 0 and self.monthly_payment <= self.balance * self.rate / 12:
+            raise ValueError(
+                f"Debt '{self.name}': the monthly payment must be more than the monthly "
+                f"interest (${self.balance * self.rate / 12:,.0f}), or it never gets paid off"
+            )
+        return self
+
+
+def amortize_year(balance: float, rate: float, monthly_payment: float) -> tuple[float, float]:
+    """Pay one year of a loan month by month. Returns (paid this year, balance left)."""
+    paid = 0.0
+    for _ in range(12):
+        if balance <= 0.005:
+            break
+        owed = balance * (1 + rate / 12)
+        pay = min(monthly_payment, owed)
+        balance = owed - pay
+        paid += pay
+    return paid, max(balance, 0.0)
+
+
+def debt_payoff_year(debt: "Debt", start_year: int) -> int:
+    """The calendar year the last payment is made (start_year if already $0)."""
+    balance, year = debt.balance, start_year
+    while balance > 0.005 and year < start_year + 100:
+        _, balance = amortize_year(balance, debt.rate, debt.monthly_payment)
+        if balance > 0.005:
+            year += 1
+    return year
+
+
 class SurplusSaved(BaseModel):
     pct: float = Field(ge=0, le=100)
     account: str                                                # account name
@@ -139,6 +185,9 @@ class HouseholdProfile(BaseModel):
     retirement_spending_goal: Optional[float] = Field(default=None, ge=0)
     risk_tolerance: Optional[Literal["conservative", "balanced", "aggressive"]] = None
     surplus_saved: Optional[SurplusSaved] = None
+    # None = never asked (older profiles get one "Do you have any debts?" question);
+    # [] = the household said it has no debts.
+    debts: Optional[list[Debt]] = None
 
     @model_validator(mode="after")
     def validate_structure(self) -> HouseholdProfile:
@@ -155,6 +204,9 @@ class HouseholdProfile(BaseModel):
             raise ValueError("Member names must be unique")
         if len(set(account_names)) != len(account_names):
             raise ValueError("Account names must be unique")
+        debt_names = [d.name for d in self.debts or []]
+        if len(set(debt_names)) != len(debt_names):
+            raise ValueError("Debt names must be unique")
 
         member_name_set = set(member_names)
         account_name_set = set(account_names)
@@ -215,7 +267,9 @@ class HouseholdProfile(BaseModel):
             if e.start_year <= year and (e.end_year is None or e.end_year >= year)
         ]
         total_income = sum(m.annual_income + m.bonus for m in self.members)
-        total_active = sum(e.yearly_amount for e in active_expenses)
+        # loan payments count as money going out too
+        total_active = (sum(e.yearly_amount for e in active_expenses)
+                        + sum(d.monthly_payment * 12 for d in self.debts or [] if d.balance > 0))
 
         # Expenses exceed income
         if total_income > 0 and total_active > total_income:

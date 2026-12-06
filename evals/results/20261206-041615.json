@@ -1,0 +1,100 @@
+{
+  "started": "2026-12-06 04:15",
+  "models": {
+    "advisor": "claude-sonnet-5-5",
+    "compliance": "claude-haiku-5-5",
+    "classifier": "claude-haiku-5-5"
+  },
+  "golden": [
+    {
+      "id": "tax-2",
+      "question": "Should we do Roth conversions?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "tax_strategies"
+      ],
+      "seconds": 20.25,
+      "answer": "Conversions look worth considering for you, and the lower-bracket version looks like the better fit. In the tool's estimate, filling only the 12% bracket would move your whole pre-tax 401(k) balance of $1,613,390 into Roth between 2050 and 2056.\n\n**What it means**\nThe 12% approach would cost about $136,277 in federal tax, an average rate of 8.4% on the converted money. Filling up to the 22% bracket would convert the same amount but cost about $226,895 (14.1% on average), roughly $90,618 more. These figures are in future dollars, and the conversions are decades away, so treat them as a rough picture rather than a promise. Paying less tax on conversions now can reduce taxes later, when Social Security and required withdrawals add to your income.\n\n**Assumptions**\n- Tax figures: IRS limits, brackets and Roth income limits from config for the current year (neutral)\n- Income for Roth limits: Estimated as wages plus bonus minus pre-tax 401(k) contributions (neutral)\n- Conversion estimates: Federal tax only, using the fixed-rate projection; brackets grow with inflation; state tax not included (neutral)\n\n**What you can change**\nIf you do convert, pay the tax from other savings, like your brokerage or cash, not from the converted money, so the full amount keeps growing tax-free. Today you could also put money straight into Roth IRAs: your estimated income of $187,050 is under the $242,000 limit where the Roth IRA phase-out starts, so you can contribute directly. Sam has $7,500 of IRA room and Riya has $7,500 through a spousal IRA. Sam also has $11,550 of room left in his 401(k), and he is already getting the full employer match.\n\n**Things to watch**\nConversions add to your taxable income in the year you do them, so the right amount depends on your income then and on the tax rules at that time, which may change. A tax professional can help you pick the amount closer to the time.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees. Consult a tax professional for your situation._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/1045cb58318d84d589f1b471e909aa4e"
+    },
+    {
+      "id": "debt-1",
+      "question": "I took out a car loan: $20,000 at 7%, paying $450 a month",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "pending_update": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [],
+      "seconds": 7.43,
+      "answer": "Make these changes?\n- Car loan balance: not set \u2192 $20,000\n- Car loan monthly payment: not set \u2192 $450\n- Car loan rate: not set \u2192 7%\n- Car loan type: not set \u2192 car_loan",
+      "error": null,
+      "compliance": [],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/44cf6d2ec44bb384c331e17bd3a5ffee"
+    },
+    {
+      "id": "debt-2",
+      "question": "I paid off my credit card",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "pending_update": true,
+        "exact_answer": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [],
+      "seconds": 7.24,
+      "answer": "Remove 'Credit card' from your debts (paid off)?",
+      "error": null,
+      "compliance": [],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/b62a4dc1b2c45b4fafa6c07ffbefb6ac"
+    },
+    {
+      "id": "debt-3",
+      "question": "How much do I owe in total?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools": true,
+        "key_number_stated": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "balance_sheet"
+      ],
+      "seconds": 11.26,
+      "answer": "You owe $34,500 in total: $28,000 in student loans and $6,500 on a credit card.\n\n**What it means**\nYour student loans carry a 5.5% rate with a $320 monthly payment and are on track to be paid off in 2035. The credit card has a 24% rate with a $250 monthly payment and should be paid off in 2029. Your 401k is $80,000, so your net worth is $45,500 after subtracting these debts.\n\n**Assumptions**\n- Account balances: As entered by the user; not verified against statements (neutral)\n- Debts: Loan balances, rates and payments as entered; paid off on the current schedule (neutral)\n- Home and car values: Not counted as assets; net worth uses savings and investments only (conservative)\n\n**Things to watch**\nThe credit card's 24% rate is the most expensive debt you have, so it costs you the most each month in interest. It's worth keeping up with those payments so it's paid off on schedule.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/ba63acb0967679f4f1978148e8e55a8b"
+    }
+  ]
+}

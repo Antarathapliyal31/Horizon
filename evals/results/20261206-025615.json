@@ -1,0 +1,37 @@
+{
+  "started": "2026-12-06 02:55",
+  "models": {
+    "advisor": "claude-sonnet-5-5",
+    "compliance": "claude-haiku-5-5",
+    "classifier": "claude-haiku-5-5"
+  },
+  "golden": [
+    {
+      "id": "tax-2",
+      "question": "Should we do Roth conversions?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "tax_strategies"
+      ],
+      "seconds": 18.83,
+      "answer": "Probably yes, it's worth a serious look. In the years after Sam retires (2050 to 2056), your projected pre-tax balance of $1,613,390 could be converted to Roth at a fairly low tax rate.\n\n**What it means**\nFilling only the 12% bracket would move the whole balance over in that window, with about $136,277 in federal tax, an average of 8.4%. Filling up to the 22% bracket would convert the same total but cost about $226,895 in federal tax, an average of 14.1%. That is about $90,618 more. Converting means paying some tax now so that later withdrawals can come out tax-free, which can ease the tax squeeze when Social Security and required withdrawals stack up.\n\n**Assumptions**\n- Tax figures: IRS limits, brackets and Roth income limits from config for the current year (neutral)\n- Income for Roth limits: Estimated as wages plus bonus minus pre-tax 401(k) contributions (neutral)\n- Conversion estimates: Federal tax only, using the fixed-rate projection; brackets grow with inflation; state tax not included (neutral)\n\n**What you can change**\nThe 12% bracket looks like the cheaper path, since it converts everything in the window. You could also use the Roth IRA directly today, because your income is under the limit. There is $7,500 of room for Sam and $7,500 for Riya (spousal IRA). Sam also has $11,550 of room left in his 401k, and he is already getting the full employer match.\n\n**Things to watch**\nThese conversion figures are estimates in future dollars and depend on tax rules staying as they are today, so treat them as a rough guide. Pay the conversion tax from other savings, not from the converted money, so the full amount keeps growing tax-free. The tool's general note says the 12% option may leave much of a large 401(k) unconverted, but your numbers show it converts the whole balance.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees. Consult a tax professional for your situation._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/b06ce64c04d9257faeb4b9b6dffc6ac0"
+    }
+  ]
+}

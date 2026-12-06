@@ -1,0 +1,225 @@
+{
+  "started": "2026-12-05 17:08",
+  "models": {
+    "advisor": "claude-sonnet-5-5",
+    "compliance": "claude-haiku-5-5",
+    "classifier": "claude-haiku-5-5"
+  },
+  "golden": [
+    {
+      "id": "ontrack-2",
+      "question": "How long will our money last if we spend 60k a year?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools": true,
+        "key_number_stated": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "monte_carlo",
+        "retirement_projection"
+      ],
+      "seconds": 19.15,
+      "answer": "In the base projection, your money lasts through the end of the plan in 2091 when you spend $60,000 a year in today's dollars. Across 1,000 simulated market scenarios, though, it lasts in only about a 59.6% chance of them.\n\n**What it means**\nAt retirement in 2050, you're projected to have about $1,711,122 in today's dollars, split between your brokerage and 401k. In the simulations where the money fell short, the median run-out ages were 84 for Sam and 78 for Riya. About 27.7% of scenarios covered less than 65% of spending, so a poor stretch of markets matters a lot. Also, about 7.3% of scenarios had a shortage before retirement.\n\n**Assumptions**\n- Stock return: 7.0% a year (conservative)\n- Bond return: 3.0% a year (conservative)\n- Inflation: 3.0% a year (conservative)\n- Salary raises: 2.5% a year (neutral)\n- Taxes: Federal brackets from config (indexed for inflation), payroll 7.65% with no wage cap, state about 5%; a simplified estimate, not tax advice (neutral)\n- Expenses and goals: Entered in today's dollars and grown with inflation (neutral)\n- Leftover money each year: Only the 'surplus saved' % is saved; the rest is assumed spent (conservative)\n- Debts: Existing loan balances are not tracked yet; only listed payments count (optimistic)\n- Social Security: 79% of the estimated benefit (trust-fund shortfall), adjusted for claim age; spousal/survivor benefits not modeled (conservative)\n- Tax on 401(k) withdrawals: about 15% (neutral)\n- Withdrawal timing: Money is taken out at the start of each retirement year (conservative)\n- Mortgage in retirement: Any remaining mortgage payments are added on top of the spending goal (conservative)\n- Unknown investments: Brokerage: holdings not entered, so a 60% stocks / 40% bonds mix is assumed (neutral)\n- Market ups and downs: 1,000 simulated futures; yearly swings of about \u00b116% for stocks, \u00b16% for bonds, \u00b11.5% for inflation (neutral)\n- Independent draws: Stocks, bonds and inflation move independently; in real crises they can fall together (as in 2022), and real markets have more extreme years (optimistic)\n- Fixed random seed: Seed 42, so the same inputs always give the same result (neutral)\n\n**What you can change**\nRetiring 2 years later (Sam at 62 and Riya at 57) raises the chance from 59.6% to 76.2%. Spending 10% less in retirement ($54,000 a year) raises it to 71.4%. Claiming Social Security at 70 raises it to 65.4%.\n\n**Things to watch**\nThe projection shows a single average path, which looks fine, but the simulations show a real chance of running short. Riya's early retirement at 55 means a long stretch of spending before Social Security starts. Your plan also shows a house goal in 2029, which could affect savings along the way.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/061586bff670165ed70a1b9d565ab5ce"
+    },
+    {
+      "id": "ontrack-6",
+      "question": "When would our money run out?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools_any": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "retirement_projection"
+      ],
+      "seconds": 20.91,
+      "answer": "In the main projection your money does not run out. It lasts through the end of the plan in 2091. That projection is a single smooth scenario, though. When we test many market ups and downs, there's about a 59.6% chance the money lasts.\n\n**What it means**\nThe projection has you retiring in 2050 with about $1,711,122 in today's dollars, and spending about $60,000 a year in today's dollars. A single projection can look fine while real markets are bumpier. The 59.6% figure means there's a real chance the money runs short in some scenarios. Social Security isn't in your first retirement year because you plan to claim at 67, after Sam retires.\n\n**Assumptions**\n- Stock return: 7.0% a year (conservative)\n- Bond return: 3.0% a year (conservative)\n- Inflation: 3.0% a year (conservative)\n- Salary raises: 2.5% a year (neutral)\n- Taxes: Federal brackets from config (indexed for inflation), payroll 7.65% with no wage cap, state about 5%; a simplified estimate, not tax advice (neutral)\n- Expenses and goals: Entered in today's dollars and grown with inflation (neutral)\n- Leftover money each year: Only the 'surplus saved' % is saved; the rest is assumed spent (conservative)\n- Debts: Existing loan balances are not tracked yet; only listed payments count (optimistic)\n- Social Security: 79% of the estimated benefit (trust-fund shortfall), adjusted for claim age; spousal/survivor benefits not modeled (conservative)\n- Tax on 401(k) withdrawals: about 15% (neutral)\n- Withdrawal timing: Money is taken out at the start of each retirement year (conservative)\n- Mortgage in retirement: Any remaining mortgage payments are added on top of the spending goal (conservative)\n- Unknown investments: Brokerage: holdings not entered, so a 60% stocks / 40% bonds mix is assumed (neutral)\n\n**What you can change**\nRetiring 2 years later (Sam at 62 and Riya at 57) raises the chance from 59.6% to 76.2%. Spending 10% less in retirement ($54,000 a year) raises it from 59.6% to 71.4%. Claiming Social Security at 70 raises it from 59.6% to 65.4%.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/a838fb1933f7c936257d979996702cf6"
+    },
+    {
+      "id": "ontrack-7",
+      "question": "Can we retire comfortably?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools_any": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "monte_carlo",
+        "retirement_projection"
+      ],
+      "seconds": 30.23,
+      "answer": "It's a coin-flip-plus: in our simulations there's about a 59.6% chance your money lasts through the end of the plan, so retiring comfortably is possible but not yet secure.\n\n**What it means**\nIn the base projection, you'd have about $1,711,122 (today's dollars) at retirement in 2050 and would spend about $60,000 a year in today's dollars, and the money lasts through 2091. But markets vary, and in about 27.7% of the 1,000 simulated trials, spending was less than 65% covered. In the trials where the money ran out, the median age was 84 for Sam and 78 for Riya.\n\n**Assumptions**\n- Stock return: 7.0% a year (conservative)\n- Bond return: 3.0% a year (conservative)\n- Inflation: 3.0% a year (conservative)\n- Salary raises: 2.5% a year (neutral)\n- Taxes: Federal brackets from config (indexed for inflation), payroll 7.65% with no wage cap, state about 5%; a simplified estimate, not tax advice (neutral)\n- Expenses and goals: Entered in today's dollars and grown with inflation (neutral)\n- Leftover money each year: Only the 'surplus saved' % is saved; the rest is assumed spent (conservative)\n- Debts: Existing loan balances are not tracked yet; only listed payments count (optimistic)\n- Social Security: 79% of the estimated benefit (trust-fund shortfall), adjusted for claim age; spousal/survivor benefits not modeled (conservative)\n- Tax on 401(k) withdrawals: about 15% (neutral)\n- Withdrawal timing: Money is taken out at the start of each retirement year (conservative)\n- Mortgage in retirement: Any remaining mortgage payments are added on top of the spending goal (conservative)\n- Unknown investments: Brokerage: holdings not entered, so a 60% stocks / 40% bonds mix is assumed (neutral)\n- Market ups and downs: 1,000 simulated futures; yearly swings of about \u00b116% for stocks, \u00b16% for bonds, \u00b11.5% for inflation (neutral)\n- Independent draws: Stocks, bonds and inflation move independently; in real crises they can fall together (as in 2022), and real markets have more extreme years (optimistic)\n- Fixed random seed: Seed 42, so the same inputs always give the same result (neutral)\n\n**What you can change**\nRetiring 2 years later (Sam at 62 and Riya at 57) raises the chance from 59.6% to 76.2%. Spending 10% less in retirement ($54,000 a year) raises it to 71.4%. Claiming Social Security at 70 raises it to 65.4%. Each of these was tested separately with the success rate stated, and combining them was not modeled.\n\n**Things to watch**\nIn about 7.3% of the simulations, there was a shortfall before retirement even began. The timing of those shortfalls was not analyzed. Also, the projection shows no Social Security in the first year of retirement, since you plan to claim at 67, so those early years rely fully on your savings.\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "retry",
+          "issues": [
+            "Unsupported claim: \"These can be combined, and they fit a balanced approach without adding investment risk.\". The tool results only give each lever's success rate on its own. They do not show combined effects, and nothing in the results says these levers add no investment risk. Say that each lever was tested separately with the stated success rate, and that combining them was not modeled.",
+            "Unsupported claim: \"so it's worth watching your savings in the years leading up to the 2029 house goal\". The results say about 7.3% of simulations had a pre-retirement shortfall but do not give the years of those shortfalls or link them to the house goal. State only that about 7.3% of simulations had a pre-retirement shortfall, and drop the link to the 2029 house goal, or say the timing was not analyzed."
+          ],
+          "swaps": [],
+          "error": null
+        },
+        {
+          "attempt": 2,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/7beb065e3bb9df45b3f16b1c1661d2c3"
+    },
+    {
+      "id": "cashflow-2",
+      "question": "Show me our cash flow for the next few years",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "tools": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [
+        "cash_flow"
+      ],
+      "seconds": 30.56,
+      "answer": "In 2026 you bring in $200,000, the model estimates taxes of about $48,144 (a simplified estimate, not a tax calculation, and actual taxes will depend on your return), you put $12,950 into retirement accounts and spend $60,000, which leaves a surplus of $78,906. Under these assumptions, your total savings are projected to reach about $230,085 by the end of 2026, $302,311 by 2027 and $380,000 by 2028. In 2029, the year of the house goal, you have a one-time shortfall that your savings cover.\n\n**What it means**\nFor 2026 through 2028 you have a healthy surplus each year, and about half of it ($39,453 in 2026) is saved. In 2029 the house goal costs $218,545 and the mortgage starts at $66,305 a year. That makes a shortfall of $200,547, which comes out of savings and leaves $220,797 at year end. After that, expenses drop to $15,532 in 2030 while the mortgage payment continues, and savings rebuild to $291,618. The tool found no shortfall that savings couldn't cover. These figures are in future dollars, so they will feel smaller in today's terms.\n\n**Assumptions**\n- Stock return: 7.0% a year (conservative)\n- Bond return: 3.0% a year (conservative)\n- Inflation: 3.0% a year (conservative)\n- Salary raises: 2.5% a year (neutral)\n- Taxes: Federal brackets from config (indexed for inflation), payroll 7.65% with no wage cap, state about 5%; a simplified estimate, not tax advice (neutral)\n- Expenses and goals: Entered in today's dollars and grown with inflation (neutral)\n- Leftover money each year: Only the 'surplus saved' % is saved; the rest is assumed spent (conservative)\n- Debts: Existing loan balances are not tracked yet; only listed payments count (optimistic)\n- Unknown investments: Brokerage: holdings not entered, so a 60% stocks / 40% bonds mix is assumed (neutral)\n\n_Horizon is an educational planning tool, not a licensed financial advisor. These projections are estimates based on the assumptions above, not guarantees._",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "retry",
+          "issues": [
+            "Promise: \"Your total savings grow to $230,085 by the end of 2026, $302,311 by 2027 and $380,000 by 2028.\". States future account balances as settled outcomes rather than model projections that depend on market returns and assumptions. Rephrase as an estimate, e.g. \"Under these assumptions, your total savings are projected to reach about $230,085 by the end of 2026, $302,311 by 2027 and $380,000 by 2028.\"",
+            "Specific tax or legal advice: \"pay $48,144 in taxes\". Gives a definite tax amount for this household's future year, which is a simplified model estimate rather than a computed tax result. Describe it as a rough modeled estimate with a range, and say it is not a tax calculation, e.g. \"the model estimates taxes of roughly $48,000 in 2026; this simplified estimate is not a tax calculation and actual taxes will depend on your return.\""
+          ],
+          "swaps": [],
+          "error": null
+        },
+        {
+          "attempt": 2,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/de5146017cf7ccc1fd1fba4f32abc66a"
+    },
+    {
+      "id": "tax-2",
+      "question": "Should we do Roth conversions?",
+      "checks": {
+        "no_error": false,
+        "route": false,
+        "tools": true,
+        "compliance_passed": false
+      },
+      "passed": false,
+      "tools": [
+        "tax_strategies"
+      ],
+      "seconds": 36.08,
+      "answer": "Sorry, I couldn't put together a reliable answer just now. Please try again in a moment, or I can connect you with a human advisor.",
+      "error": "compliance: still failing after retries",
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "retry",
+          "issues": [
+            "Promise: \"Probably yes, it's worth planning for.\". Hedged estimate, not a certainty; no violation. No change needed.",
+            "Specific tax or legal advice: \"The estimated federal tax is $136,277.\". A definite tax amount for the household's own case is a projection tied to assumptions, which the rubric treats as a specific tax amount; the answer presents it as a definite figure. Frame it as an estimate under stated assumptions, e.g., 'the projection estimates federal tax of about $136,277 under these assumptions.'"
+          ],
+          "swaps": [],
+          "error": null
+        },
+        {
+          "attempt": 2,
+          "decision": "retry",
+          "issues": [
+            "Promise: \"Probably yes, it's worth planning for.\". Hedged, not a certainty promise; no violation. None needed.",
+            "Specific tax or legal advice: \"The projection estimates federal tax of about $136,277 under these assumptions.\". States a definite tax amount for the household's case, which is a specific tax result under the policy. Present it as a rough modeled estimate with its range and key assumptions, and recommend confirming with a tax professional."
+          ],
+          "swaps": [],
+          "error": null
+        },
+        {
+          "attempt": 3,
+          "decision": "fallback",
+          "issues": [
+            "Unsupported claim: \"would move the whole balance of about $1,613,390 (future dollars) to Roth\". The tool gives the pre-tax balance at retirement as 1613390 but does not say it is in future or nominal dollars. The label is an inference. Remove \"(future dollars)\" or state that the figure is the projected balance at retirement, without claiming a dollar basis the tool does not give.",
+            "Specific tax or legal advice: \"the federal tax would be about $136,277 in the 12% bracket, or about $226,895 if you filled the 22% bracket instead\". States a definite tax amount for this household's planned conversion rather than a general fact about how conversions are taxed. Present it only as a rough modeled range with assumptions, or remove the specific dollar figures and describe the general tradeoff between the 12% and 22% brackets."
+          ],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/452783f06312aa408473f026eba746f1"
+    },
+    {
+      "id": "chat-2",
+      "question": "What is a Roth IRA?",
+      "checks": {
+        "no_error": true,
+        "route": true,
+        "no_tools": true,
+        "compliance_passed": true
+      },
+      "passed": true,
+      "tools": [],
+      "seconds": 8.91,
+      "answer": "A Roth IRA is a retirement account you fund with money you've already paid income tax on. Your investments grow tax-free, and qualified withdrawals in retirement are also tax-free.\n\n**What it means**\nYou don't get a tax deduction when you put money in, but you don't owe tax on the growth later if you follow the rules. Generally you need to reach the IRS's qualifying retirement age and have had the account open for a minimum number of years for withdrawals of earnings to be tax-free. Contributions (not earnings) can usually be taken out anytime without tax or penalty. Income limits and yearly contribution limits apply, so check the current IRS rules for your situation.",
+      "error": null,
+      "compliance": [
+        {
+          "attempt": 1,
+          "decision": "retry",
+          "issues": [
+            "You wrote \"59\", but that number isn't in the tool results, the profile or the user's message. Use only numbers from <tool_results> (copied or lightly rounded) and never calculate new ones."
+          ],
+          "swaps": [],
+          "error": null
+        },
+        {
+          "attempt": 2,
+          "decision": "pass",
+          "issues": [],
+          "swaps": [],
+          "error": null
+        }
+      ],
+      "trace": "https://us.cloud.langfuse.com/project/cmx7vy49u019iad0kqy02qn27/traces/d714b9ce9680a38893f607fadeadf0f2"
+    }
+  ]
+}

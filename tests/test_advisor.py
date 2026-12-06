@@ -293,9 +293,9 @@ def test_enum_casing_is_normalized():
 
 
 def test_what_if_member_is_kept_only_for_age_fields():
-    llm = FakeLLM(plan([], what_if=[("retirement_age", 55, "Riya")]), write())
-    out, _ = turn(llm, "what if Riya retires at 55?")
-    assert out["plan"]["what_if"] == {"retirement_age": 55, "retirement_age_member": "Riya"}
+    llm = FakeLLM(plan([], what_if=[("retirement_age", 57, "Riya")]), write())
+    out, _ = turn(llm, "what if Riya retires at 57?")
+    assert out["plan"]["what_if"] == {"retirement_age": 57, "retirement_age_member": "Riya"}
     assert out["tool_results"]["what_if"]["changes"][0]["name"] == "Riya's retirement age"
 
 
@@ -429,3 +429,50 @@ def test_a_broken_progress_display_never_breaks_the_turn():
     def boom(node, update):
         raise RuntimeError("ui crashed")
     assert run_turn(deps, UID, TID, "hello", on_step=boom)["answer"].startswith("Here's")
+
+
+
+# ---------------------------------------------------------------------------
+# Fixes from the first eval run
+# ---------------------------------------------------------------------------
+
+def test_what_if_with_current_values_becomes_a_normal_projection():
+    """'How long will our money last if we spend 60k?' when 60k is already the goal."""
+    llm = FakeLLM(plan([], what_if=[("retirement_spending", 60000)]), write())
+    out, _ = turn(llm, "How long will our money last if we spend 60k a year?")
+    assert "what_if" not in out["tool_results"]
+    assert {"monte_carlo", "retirement_projection"} <= set(out["tool_results"])
+    assert out["notes"] == []
+
+
+def test_partly_current_what_if_keeps_only_the_real_change():
+    llm = FakeLLM(plan([], what_if=[("retirement_spending", 60000), ("ss_claim_age", 70, "Riya")]),
+                  write())
+    out, _ = turn(llm, "what if we spend 60k and Riya claims at 70?")
+    assert [c["name"] for c in out["tool_results"]["what_if"]["changes"]] == \
+        ["Riya's Social Security claim age"]
+
+
+def test_what_if_answers_include_assumptions():
+    llm = FakeLLM(plan([], what_if=[("inflation_pct", 4)]), write())
+    out, _ = turn(llm, "what if inflation is 4%?")
+    assert "**Assumptions**" in out["answer"]
+    assert "Inflation" in out["answer"] and "4.0%" in out["answer"]
+
+
+def test_compliance_retry_edits_the_previous_draft():
+    first = write(direct_answer="About a 93% chance.", what_it_means="Keep this sentence.")
+    llm = FakeLLM(plan(["monte_carlo"]), first, write())
+    turn(llm, "are we on track?")
+    retry = llm.calls[2]["content"]
+    assert "<previous_answer>" in retry and "Keep this sentence." in retry
+    assert "fix ONLY the problems listed" in retry
+
+
+def test_grounding_check_sees_the_household_profile():
+    judge = FakeJudge()
+    turn(FakeLLM(plan(["monte_carlo"]), write()), "are we on track?", judge=judge)
+    grounding = next(c for c in judge.calls if "unsupported_claims" in c["schema"]["properties"])
+    assert "<household_profile>" in grounding["content"] and "Riya" in grounding["content"]
+    policy = next(c for c in judge.calls if "promises" in c["schema"]["properties"])
+    assert "<household_profile>" not in policy["content"]

@@ -9,7 +9,8 @@ New customer: a short wizard, one page at a time ("About you" -> "Savings" -> ..
   Last page valid -> build the full HouseholdProfile, validate it, save it.
 
 Returning customer (a saved profile with gaps): one small page with only the
-missing boxes, e.g. just "risk tolerance".
+missing boxes, e.g. just "risk tolerance". Profiles saved before debts existed get
+"Do you have any loans or debts?"; answering Yes adds the debt boxes to that page.
 
 Two modes, decided by what is stored in households.profile:
   - "draft":   {} (new customer) or {"draft": {"answers": {...}}}
@@ -28,8 +29,8 @@ from pydantic import ValidationError
 
 from horizon.intake.draft import IntakeDraft
 from horizon.intake.fields import (
-    FIELD_BY_ID, GAP_FIELDS, PAGE_BY_ID, Field, FieldError, Page, applicable_pages,
-    build_profile, cross_field_errors, prune,
+    DEBT_FIELD_IDS, FIELD_BY_ID, GAP_FIELDS, PAGE_BY_ID, Field, FieldError, Page,
+    applicable_pages, build_profile, cross_field_errors, debt_errors, debts_from_answers, prune,
 )
 from models.profile import HouseholdProfile
 
@@ -54,6 +55,7 @@ class FieldView:
     options: list[tuple[str, str]]              # dropdowns only: (value, label)
     help: str
     value: Any = None                           # pre-filled value, if any
+    group: str = ""                             # same group -> drawn on one row
 
 
 @dataclass
@@ -108,7 +110,7 @@ def _first_incomplete(answers: dict) -> Optional[Page]:
 # ---------------------------------------------------------------------------
 
 def _field_view(f: Field, answers: dict, value: Any) -> FieldView:
-    return FieldView(f.id, f.label(answers), f.kind, list(f.options), f.help, value)
+    return FieldView(f.id, f.label(answers), f.kind, list(f.options), f.help, value, f.group)
 
 
 def _page_view(page: Page, answers: dict, values: Optional[dict] = None) -> PageView:
@@ -122,9 +124,18 @@ def _page_view(page: Page, answers: dict, values: Optional[dict] = None) -> Page
                     back_to=ids[n - 2] if n > 1 else None)
 
 
+def _gap_field_ids(gap_ids: list[str], values: dict) -> list[str]:
+    """The gap boxes, plus the debt boxes once the user answered Yes to debts."""
+    ids = list(gap_ids)
+    if "has_debts" in gap_ids and values.get("has_debts") == "yes":
+        ids += DEBT_FIELD_IDS
+    return ids
+
+
 def _gaps_view(gap_ids: list[str], values: Optional[dict] = None) -> PageView:
     values = values or {}
-    fields = [_field_view(FIELD_BY_ID[g], {}, values.get(g)) for g in gap_ids]
+    fields = [_field_view(FIELD_BY_ID[g], {}, values.get(g))
+              for g in _gap_field_ids(gap_ids, values)]
     return PageView(GAPS_PAGE_ID, "A few details are missing", fields,
                     number=1, total=1, can_go_back=False, is_last=True)
 
@@ -242,8 +253,23 @@ def _submit_gaps(profile: HouseholdProfile, page_id: str, values: dict,
     valid, errors = _validate_fields([FIELD_BY_ID[g] for g in gaps], values)
     if errors:
         return WizardResult("page", page=_gaps_view(gaps, values), errors=errors)
-    updated = HouseholdProfile.model_validate(
-        {**profile.model_dump(), **{GAP_FIELDS[g]: v for g, v in valid.items()}})
-    changes = [{"field": GAP_FIELDS[g], "old_value": None, "new_value": v} for g, v in valid.items()]
+    if valid.get("has_debts") == "yes":
+        if not any(fid in values for fid in DEBT_FIELD_IDS):
+            # first time Yes is chosen: show the same page again with the debt boxes added
+            return WizardResult("page", page=_gaps_view(gaps, values))
+        debt_valid, errors = _validate_fields([FIELD_BY_ID[f] for f in DEBT_FIELD_IDS], values)
+        errors = errors or debt_errors(debt_valid)
+        if errors:
+            return WizardResult("page", page=_gaps_view(gaps, values), errors=errors)
+        valid.update(debt_valid)
+
+    fields = {}
+    for g in gaps:
+        if g == "has_debts":
+            fields["debts"] = [d.model_dump() for d in debts_from_answers(valid)]
+        else:
+            fields[GAP_FIELDS[g]] = valid[g]
+    updated = HouseholdProfile.model_validate({**profile.model_dump(), **fields})
+    changes = [{"field": k, "old_value": None, "new_value": v} for k, v in fields.items()]
     return _complete(updated, current_year,
                      save=SaveAction("profile", profile=updated, changes=changes))

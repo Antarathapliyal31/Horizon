@@ -17,6 +17,7 @@ from agent.runner import merged_assumptions
 from horizon.intake.wizard import FORM_ERROR
 from horizon.ui import logic
 from horizon.ui.progress import step_message
+from tools.what_if import current_stocks_pct
 from horizon.ui.services import AuthError, Services, new_thread_id
 
 WELCOME = ("Hi! I'm Horizon. Ask me anything about your plan, for example "
@@ -139,10 +140,23 @@ def _render_wizard(svc: Services, user_id: str, result) -> None:
 
     with st.form(f"wizard-{page.id}"):
         values = {}
-        for f in page.fields:
-            values[f.id] = _field_widget(f, key=f"w-{page.id}-{f.id}")
-            if f.id in result.errors:
-                st.caption(f":red[{show(result.errors[f.id])}]")
+        fields = list(page.fields)
+        i = 0
+        while i < len(fields):
+            f = fields[i]
+            if not f.group:
+                values[f.id] = _field_widget(f, key=f"w-{page.id}-{f.id}")
+                if f.id in result.errors:
+                    st.caption(f":red[{show(result.errors[f.id])}]")
+                i += 1
+                continue
+            row = [g for g in fields[i:] if g.group == f.group]   # e.g. a debt's 3 boxes
+            for col, g in zip(st.columns(len(row)), row):
+                with col:
+                    values[g.id] = _field_widget(g, key=f"w-{page.id}-{g.id}")
+                    if g.id in result.errors:
+                        st.caption(f":red[{show(result.errors[g.id])}]")
+            i += len(row)
         cols = st.columns(2)
         back = cols[0].form_submit_button("Back", disabled=not page.can_go_back)
         nxt = cols[1].form_submit_button("Finish" if page.is_last else "Next", type="primary")
@@ -320,7 +334,10 @@ def render_dashboard(svc: Services, profile) -> None:
     shown_mc = scenario["monte_carlo"] if scenario and scenario["changes"] else mc
     with top:
         c1, c2 = st.columns(2)
-        c1.metric("Net worth", f"${base['balance_sheet']['net_worth']:,.0f}")
+        bs = base["balance_sheet"]
+        c1.metric("Net worth", f"${bs['net_worth']:,.0f}",
+                  help=(f"Savings and investments (${bs['total_assets']:,.0f}) minus "
+                        f"debts (${bs['total_liabilities']:,.0f})."))
         if mc is not None:
             before = mc["success_rate"] * 100
             after = shown_mc["success_rate"] * 100
@@ -358,7 +375,7 @@ def _sliders(svc: Services, profile, base: dict):
         ss[m.name] = st.slider(f"{m.name} claims Social Security at", 62, 70, m.ss_claim_age,
                                key=f"s-ss-{m.name}")
     stocks = st.slider("Stocks in invested accounts (%)", 0, 100,
-                       int(logic.current_stocks_pct(profile)), step=5, key="s-stocks")
+                       int(current_stocks_pct(profile)), step=5, key="s-stocks")
 
     key = (profile.model_dump_json(), spending, tuple(sorted(ret.items())),
            tuple(sorted(ss.items())), stocks)

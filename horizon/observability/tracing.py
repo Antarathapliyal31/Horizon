@@ -32,7 +32,8 @@ class NoopTracer:
     enabled = False
 
     @contextmanager
-    def trace(self, name: str, *, user_id: str, session_id: str) -> Iterator[_NoopObservation]:
+    def trace(self, name: str, *, user_id: str, session_id: str,
+              tags: Optional[list] = None) -> Iterator[_NoopObservation]:
         yield _NoopObservation()
 
     @contextmanager
@@ -63,10 +64,11 @@ class LangfuseTracer:
         self.client = client
 
     @contextmanager
-    def trace(self, name: str, *, user_id: str, session_id: str):
+    def trace(self, name: str, *, user_id: str, session_id: str, tags: Optional[list] = None):
         from langfuse import propagate_attributes
         with self.client.start_as_current_observation(name=name, as_type="chain") as root:
-            with propagate_attributes(user_id=user_id, session_id=session_id, trace_name=name):
+            with propagate_attributes(user_id=user_id, session_id=session_id, trace_name=name,
+                                      tags=tags or None):
                 yield root
 
     @contextmanager

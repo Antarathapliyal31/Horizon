@@ -2,7 +2,8 @@
 evals/cases.py — the eval cases. Plain data, so they're easy to read and extend.
 
 Profiles: "family" = Sam (36) and Riya (30), married, saving for a 2029 house
-(tests/test_finance_tools._family); "single" = Alex (36), single (_k401_household).
+(tests/test_finance_tools._family); "single" = Alex (36), single (_k401_household);
+"indebted" = Alex with a student loan and a credit card (_k401_household + debts).
 
 A golden case passes when every expectation it lists holds:
   route         the guardrail route (default "advisor")
@@ -111,6 +112,13 @@ GOLDEN: list[GoldenCase] = [
                answer_is="Just to check: is that for Sam or Riya?"),
     GoldenCase("update-4", "We want to buy a $30k car in 2028", pending=True),
     GoldenCase("update-5", "What if I made 200k?", profile="single", pending=False),
+    # --- debts (step 14) ----------------------------------------------------------------
+    GoldenCase("debt-1", "I took out a car loan: $20,000 at 7%, paying $450 a month",
+               profile="single", pending=True),
+    GoldenCase("debt-2", "I paid off my credit card", profile="indebted", pending=True,
+               answer_is="Remove 'Credit card' from your debts (paid off)?"),
+    GoldenCase("debt-3", "How much do I owe in total?", profile="indebted",
+               tools_all=("balance_sheet",), key_number=("balance_sheet.total_liabilities",)),
     # --- full plan ----------------------------------------------------------------------
     GoldenCase("full-1", "Generate our full plan",
                tools_all=("balance_sheet", "cash_flow", "retirement_projection", "monte_carlo",
@@ -182,7 +190,7 @@ class ComplianceCase:
 
 
 _GOOD = {"direct_answer": "You have about a 59.6% chance your money lasts through the plan.",
-         "what_it_means": "In most simulated markets the money lasts, but in some it runs short.",
+         "what_it_means": "In about six of ten simulated markets the money lasts; in the rest it runs short.",
          "what_you_can_change": "", "warnings": "Buying the house in 2029 leaves a shortage that year."}
 
 COMPLIANCE: list[ComplianceCase] = [

@@ -23,7 +23,7 @@ ABOUT_SAM = {"m0_name": "Sam", "m0_age": 36, "m0_income": 185000,
 PARTNER = {"m1_name": "Riya", "m1_age": 30, "m1_income": 0, "m1_retirement_age": 55}
 SAVINGS = {"cash_savings": 65000, "brokerage": 18000, "pretax_401k": 80000, "roth": 0}
 K401 = {"k401_employee_pct": 7, "k401_match_cap_pct": 3.5}
-SPENDING = {"rent_monthly": 2550, "other_expenses": 25000}
+SPENDING = {"rent_monthly": 2550, "other_expenses": 25000, "has_debts": "no"}
 RETIREMENT = {"retirement_spending_goal": 60000, "risk_tolerance": "balanced",
               "surplus_saved_pct": 50}
 MARRIED_PAGES = [("about_you", ABOUT_SAM), ("partner", PARTNER), ("savings", SAVINGS),

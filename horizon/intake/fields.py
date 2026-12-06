@@ -9,7 +9,7 @@ Each Field = one box on screen. It knows:
 
 Pages group fields ("About you", "Savings", ...). Some pages only appear in
 some cases: the partner page only if married, the 401(k) page only if the
-first member has an income.
+first member has an income, the debts page only if they said they have debts.
 
 build_profile() turns a complete set of answers into a validated HouseholdProfile.
 """
@@ -18,11 +18,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Literal, Optional
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field as PydField, TypeAdapter, ValidationError
 
 from config.loader import load_assumptions
 from models.profile import (
-    Account, Contribution, Expense, HouseholdProfile, Member, SurplusSaved,
+    Account, Contribution, Debt, Expense, HouseholdProfile, Member, SurplusSaved,
 )
 
 Kind = Literal["text", "int", "money", "percent", "choice"]
@@ -46,6 +46,7 @@ class Field:
     adapter: Optional[TypeAdapter] = None           # Pydantic field rules
     options: tuple[tuple[str, str], ...] = ()       # dropdowns: (stored value, label)
     help: str = ""                                  # small grey text under the box
+    group: str = ""                                 # boxes with the same group share a row
 
     def validate(self, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -82,6 +83,10 @@ class Page:
         return [f.id for f in self.fields]
 
 
+def _has_debts(a: dict) -> bool:
+    return a.get("has_debts") == "yes"
+
+
 def _married(a: dict) -> bool:
     return a.get("marital_status") == "married"
 
@@ -100,6 +105,31 @@ def _partner(a: dict) -> str:
 
 _money = TypeAdapter(Annotated[float, Account.model_fields["balance"]])
 _pct = _field_adapter(Contribution, "employee_pct")
+_rate_pct = TypeAdapter(Annotated[float, PydField(ge=0, le=40)])   # Debt.rate is 0-0.40
+
+YES_NO = (("yes", "Yes"), ("no", "No"))
+# (stored type, name in the profile, label on the form)
+DEBT_TYPES = (
+    ("mortgage", "Mortgage", "Mortgage"),
+    ("student_loan", "Student loans", "Student loans"),
+    ("car_loan", "Car loan", "Car loan"),
+    ("credit_card", "Credit cards and other", "Credit cards and other loans"),
+)
+
+
+def _debt_fields() -> tuple[Field, ...]:
+    out = []
+    for t, _, label in DEBT_TYPES:
+        out += [
+            Field(f"{t}_balance", lambda a, l=label: f"{l}: amount still owed", "money",
+                  "Please enter an amount of 0 or more.", _money, help="Enter 0 if none.",
+                  group=t),
+            Field(f"{t}_payment", lambda a: "Monthly payment", "money",
+                  "Please enter a monthly amount of 0 or more.", _money, group=t),
+            Field(f"{t}_rate", lambda a: "Interest rate (%)", "percent",
+                  "Please enter a yearly rate between 0 and 40, like 6.5.", _rate_pct, group=t),
+        ]
+    return tuple(out)
 
 MARITAL_OPTIONS = (("single", "Just me"), ("married", "Me and my spouse or partner"))
 RISK_OPTIONS = (("conservative", "Sell, to stop further losses"),
@@ -156,8 +186,13 @@ PAGES: list[Page] = [
               help="Enter 0 if you own your home."),
         Field("other_expenses", lambda a: "Everything else you spend in a year", "money",
               "Please enter a yearly amount of 0 or more.", _money,
-              help="Food, bills, transport, travel, and so on."),
+              help="Food, bills, transport, travel, and so on. Leave out loan payments: "
+                   "the next question covers them."),
+        Field("has_debts", lambda a: "Do you have any loans or debts?", "choice",
+              "Please choose Yes or No.", options=YES_NO,
+              help="Mortgage, student loans, car loan, credit cards."),
     )),
+    Page("debts", "Your debts", _debt_fields(), applies=_has_debts),
     Page("retirement", "Retirement goals", (
         Field("retirement_spending_goal",
               lambda a: "How much would you like to spend each year in retirement?", "money",
@@ -181,7 +216,36 @@ PAGE_OF_FIELD: dict[str, str] = {f.id: p.id for p in PAGES for f in p.fields}
 GAP_FIELDS: dict[str, str] = {          # field id -> HouseholdProfile attribute
     "retirement_spending_goal": "retirement_spending_goal",
     "risk_tolerance": "risk_tolerance",
+    "has_debts": "debts",               # older profiles: debts were never asked (None)
 }
+DEBT_FIELD_IDS: list[str] = PAGE_BY_ID["debts"].field_ids
+
+
+def debt_errors(answers: dict) -> dict[str, str]:
+    """Rules across the debts boxes (only once every box has a value)."""
+    if not all(fid in answers for fid in DEBT_FIELD_IDS):
+        return {}
+    errors: dict[str, str] = {}
+    for t, _, _ in DEBT_TYPES:
+        balance, payment, rate = (answers[f"{t}_balance"], answers[f"{t}_payment"],
+                                  answers[f"{t}_rate"])
+        interest = balance * rate / 100 / 12
+        if balance > 0 and payment <= interest:
+            errors[f"{t}_payment"] = (f"The payment must be more than the monthly interest "
+                                      f"(${interest:,.0f}), or the loan never gets paid off.")
+    if all(answers[f"{t}_balance"] == 0 for t, _, _ in DEBT_TYPES):
+        errors[f"{DEBT_TYPES[0][0]}_balance"] = ("Please enter at least one debt, or go back "
+                                                 "and answer No.")
+    return errors
+
+
+def debts_from_answers(answers: dict) -> list[Debt]:
+    """'No' -> []; 'Yes' -> one Debt per type with a balance above $0."""
+    if answers.get("has_debts") != "yes":
+        return []
+    return [Debt(name=name, type=t, balance=answers[f"{t}_balance"],
+                 rate=answers[f"{t}_rate"] / 100, monthly_payment=answers[f"{t}_payment"])
+            for t, name, _ in DEBT_TYPES if answers[f"{t}_balance"] > 0]
 
 
 def cross_field_errors(answers: dict) -> dict[str, str]:
@@ -197,6 +261,8 @@ def cross_field_errors(answers: dict) -> dict[str, str]:
                 errors[keys[3]] = FIELD_BY_ID[keys[3]].hint
     if "m1_name" in answers and str(answers["m1_name"]).lower() == str(answers.get("m0_name", "")).lower():
         errors["m1_name"] = FIELD_BY_ID["m1_name"].hint
+    if _has_debts(answers):
+        errors.update(debt_errors(answers))
     return errors
 
 
@@ -260,4 +326,5 @@ def build_profile(answers: dict, current_year: int) -> HouseholdProfile:
         retirement_spending_goal=answers["retirement_spending_goal"],
         risk_tolerance=answers["risk_tolerance"],
         surplus_saved=SurplusSaved(pct=answers["surplus_saved_pct"], account="Brokerage"),
+        debts=debts_from_answers(answers),
     )

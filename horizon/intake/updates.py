@@ -5,6 +5,9 @@ The LLM may only PROPOSE a change, as a small structured operation:
   {"op": "set", "path": "members.Sam.annual_income", "value": 200000}
   {"op": "add_goal", "goal": {"name": "House", "type": "house", "target_year": 2029, ...}}
   {"op": "add_expense", "expense": {"name": "Daycare", "yearly_amount": 18000, "start_year": 2027}}
+  {"op": "add_debt", "debt": {"name": "Car loan", "type": "car_loan", "balance": 20000,
+                               "rate": 0.07, "monthly_payment": 450}}
+  {"op": "remove_debt", "name": "Car loan"}          ("I paid off my car loan")
 
 Code then (CLAUDE.md "Profile updates from chat"):
   1. checks the path is on the allowlist
@@ -39,11 +42,15 @@ SETTABLE: dict[str, str] = {
     "retirement_spending_goal": "money",
     "surplus_saved.pct": "percent",
     "risk_tolerance": "choice",
+    "debts.*.balance": "money",
+    "debts.*.monthly_payment": "money",
+    "debts.*.rate": "rate",                 # stored as a decimal, said as a percent
 }
 MONEY_FIELDS = {"annual_income", "bonus", "ss_estimate", "balance", "yearly_amount",
-                "retirement_spending_goal", "amount"}
+                "retirement_spending_goal", "amount", "monthly_payment"}
+RATE_FIELDS = {"mortgage_rate", "rate"}     # decimals (0.065) said as percents ("6.5%")
 _LIST_KEYS = {"members": "name", "accounts": "name", "expenses": "name", "goals": "name",
-              "contributions": "account"}
+              "contributions": "account", "debts": "name"}
 
 
 class UpdateRejected(ValueError):
@@ -96,6 +103,8 @@ def _fmt(path: str, value: Any) -> str:
         return "not set"
     if path.split(".")[-1] in MONEY_FIELDS and isinstance(value, (int, float)):
         return f"${value:,.0f}"
+    if path.split(".")[-1] in RATE_FIELDS and isinstance(value, (int, float)):
+        return f"{value * 100:g}%"
     return str(value)
 
 
@@ -118,6 +127,10 @@ def _apply_set(data: dict, path: str, value: Any, message: str) -> None:
         said = parse_choice(message, RISK_KEYWORDS)
         if said != value:
             raise UpdateRejected("Please tell me directly whether you'd sell, hold, or buy more.")
+    elif kind == "rate":
+        if not isinstance(value, (int, float)):
+            raise UpdateRejected("Please tell me the interest rate as a percent, like 6.5%.")
+        _require_mentioned(message, round(value * 100, 4), _label(path))
     else:
         _require_mentioned(message, value, _label(path))
 
@@ -131,7 +144,7 @@ def _apply_set(data: dict, path: str, value: Any, message: str) -> None:
     else:
         coll, ident, fld = parts
         id_key = _LIST_KEYS[coll]
-        match = [item for item in data.get(coll, []) if item[id_key] == ident]
+        match = [item for item in data.get(coll) or [] if item[id_key] == ident]
         if not match:
             raise UpdateRejected(f"I couldn't find '{ident}' in your {coll}.")
         match[0][fld] = value
@@ -142,9 +155,18 @@ def _apply_add(data: dict, coll: str, item: dict, message: str, numeric_fields: 
         if item.get(f) is not None:
             v = item[f]
             # rates are stored as decimals but said as percents ("6.5%")
-            shown = v * 100 if f == "mortgage_rate" else v
+            shown = round(v * 100, 4) if f in RATE_FIELDS else v
             _require_mentioned(message, shown, f.replace("_", " "))
-    data.setdefault(coll, []).append(item)
+    if data.get(coll) is None:          # e.g. debts never asked yet
+        data[coll] = []
+    data[coll].append(item)
+
+
+def _remove_debt(data: dict, name: str) -> None:
+    debts = data.get("debts") or []
+    if not any(d["name"] == name for d in debts):
+        raise UpdateRejected(f"I couldn't find a debt called '{name}' in your profile.")
+    data["debts"] = [d for d in debts if d["name"] != name]
 
 
 def propose_update(profile: HouseholdProfile, operation: dict, user_message: str,
@@ -161,8 +183,14 @@ def propose_update(profile: HouseholdProfile, operation: dict, user_message: str
     elif op == "add_expense":
         _apply_add(data, "expenses", dict(operation.get("expense") or {}), user_message,
                    ["yearly_amount", "start_year", "end_year"])
+    elif op == "add_debt":
+        _apply_add(data, "debts", dict(operation.get("debt") or {}), user_message,
+                   ["balance", "rate", "monthly_payment"])
+    elif op == "remove_debt":
+        _remove_debt(data, str(operation.get("name") or ""))
     else:
-        raise UpdateRejected("I can only update a value or add a goal or an expense.")
+        raise UpdateRejected("I can only update a value, add a goal, an expense or a debt, "
+                             "or remove a paid-off debt.")
 
     try:
         new_profile = HouseholdProfile.model_validate(data)
@@ -182,7 +210,9 @@ def propose_update(profile: HouseholdProfile, operation: dict, user_message: str
     if not changes:
         raise UpdateRejected("That's already what your profile says.")
 
-    if len(lines) == 1:
+    if op == "remove_debt":
+        confirmation = f"Remove '{operation.get('name')}' from your debts (paid off)?"
+    elif len(lines) == 1:
         confirmation = f"Update {lines[0].replace(': ', ' from ', 1).replace(' → ', ' to ')}?"
     else:
         confirmation = "Make these changes?\n" + "\n".join(f"- {l}" for l in lines)

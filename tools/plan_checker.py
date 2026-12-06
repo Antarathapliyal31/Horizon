@@ -19,7 +19,10 @@ from typing import Optional
 from models.profile import HouseholdProfile
 from tools.engine import Settings, settings_from_config, simulate
 
+from config.loader import load_assumptions
+
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+HIGH_INTEREST_RATE = float(load_assumptions()["debts"]["high_interest_rate"])
 
 
 def plan_checker(profile: HouseholdProfile, start_year: int = 2026,
@@ -58,7 +61,7 @@ def plan_checker(profile: HouseholdProfile, start_year: int = 2026,
         if row is None or row["phase"] != "working":
             continue
         cash_after = sum(row["balances"][n] for n in cash_names)
-        monthly = (row["expenses"] + row["mortgage"]) / 12
+        monthly = (row["expenses"] + row["mortgage"] + row["debt_payments"]) / 12
         if monthly > 0 and cash_after < 3 * monthly:
             add("emergency_fund_after_goal", "medium",
                 f"After the '{g.name}' purchase in {g.target_year}, cash savings "
@@ -66,6 +69,13 @@ def plan_checker(profile: HouseholdProfile, start_year: int = 2026,
                 f"(${3 * monthly:,.0f}).",
                 goal=g.name, year=g.target_year, cash_after=cash_after,
                 three_months=3 * monthly)
+
+    # 3b. High-interest debt (credit cards etc.): paying it down usually beats investing
+    for d in profile.debts or []:
+        if d.balance > 0 and d.rate >= HIGH_INTEREST_RATE:
+            add("high_interest_debt", "medium",
+                f"'{d.name}' has a high interest rate. Paying it down early usually "
+                f"saves more than investing that money would earn.", debt=d.name)
 
     # 4. Leftover money: no rule set (0% is caught by the profile warnings)
     if profile.surplus_saved is None:

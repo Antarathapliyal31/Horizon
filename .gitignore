@@ -16,3 +16,6 @@ env/
 *.log
 *.sqlite
 .langgraph_cache/
+
+# licensed demo dataset (evaluation-only, never commit)
+data/

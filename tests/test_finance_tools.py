@@ -33,6 +33,7 @@ def _k401_household(**kw) -> HouseholdProfile:
         contributions=[Contribution(account="401k", employee_pct=7,
                                     employer_match_pct=100, employer_match_cap_pct=3.5)],
         retirement_spending_goal=60_000,
+        debts=[],
     )
     data.update(kw)
     return HouseholdProfile(**data)
@@ -64,6 +65,7 @@ def _family(**kw) -> HouseholdProfile:
         retirement_spending_goal=60_000,
         surplus_saved=SurplusSaved(pct=50, account="Brokerage"),
         risk_tolerance="balanced",
+        debts=[],
     )
     data.update(kw)
     return HouseholdProfile(**data)
@@ -146,7 +148,7 @@ def test_balance_sheet_groups_and_net_worth():
 
 
 def test_balance_sheet_flags_unknown_holdings_and_untracked_debt():
-    out = balance_sheet(_family())
+    out = balance_sheet(_family(debts=None))      # older profile: debts never asked
     brokerage = out["groups"]["non_qualified"]["accounts"][0]
     assert brokerage["holdings_known"] is False
     debts = [a for a in out["assumptions"] if a["name"] == "Debts"][0]

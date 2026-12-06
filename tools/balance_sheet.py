@@ -7,7 +7,7 @@ logged-in user's session; the LLM never supplies numbers).
 """
 from __future__ import annotations
 
-from models.profile import HouseholdProfile
+from models.profile import HouseholdProfile, debt_payoff_year
 
 GROUPS = {
     "cash": "Cash (checking, savings)",
@@ -17,7 +17,7 @@ GROUPS = {
 }
 
 
-def balance_sheet(profile: HouseholdProfile) -> dict:
+def balance_sheet(profile: HouseholdProfile, start_year: int = 2026) -> dict:
     groups = {key: {"label": label, "total": 0.0, "accounts": []} for key, label in GROUPS.items()}
     for a in profile.accounts:
         g = groups[a.type]
@@ -28,7 +28,11 @@ def balance_sheet(profile: HouseholdProfile) -> dict:
         })
 
     total_assets = sum(g["total"] for g in groups.values())
-    liabilities = 0.0   # the profile does not track loan balances yet
+    debts = [{"name": d.name, "type": d.type, "balance": d.balance, "rate": d.rate,
+              "monthly_payment": d.monthly_payment,
+              "paid_off_year": debt_payoff_year(d, start_year)}
+             for d in profile.debts or [] if d.balance > 0]
+    liabilities = sum(d["balance"] for d in debts)
     for g in groups.values():
         g["share_of_assets"] = (g["total"] / total_assets) if total_assets else 0.0
 
@@ -36,12 +40,22 @@ def balance_sheet(profile: HouseholdProfile) -> dict:
         "tool": "balance_sheet",
         "groups": groups,
         "total_assets": total_assets,
+        "debts": debts,
         "total_liabilities": liabilities,
         "net_worth": total_assets - liabilities,
         "assumptions": [
             {"name": "Account balances", "label": "neutral",
              "value": "As entered by the user; not verified against statements"},
-            {"name": "Debts", "label": "optimistic",
-             "value": "Loan and mortgage balances are not tracked yet, so liabilities show $0"},
+            _debt_assumption(profile),
+            {"name": "Home and car values", "label": "conservative",
+             "value": "Not counted as assets; net worth uses savings and investments only"},
         ],
     }
+
+
+def _debt_assumption(profile: HouseholdProfile) -> dict:
+    if profile.debts is None:
+        return {"name": "Debts", "label": "optimistic",
+                "value": "No debt information entered yet, so liabilities show $0"}
+    return {"name": "Debts", "label": "neutral",
+            "value": "Loan balances, rates and payments as entered; paid off on the current schedule"}

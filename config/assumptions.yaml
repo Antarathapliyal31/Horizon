@@ -100,3 +100,6 @@ tax_brackets:
     - [256200, 0.32]
     - [640600, 0.35]
     - [null,   0.37]
+
+debts:
+  high_interest_rate: 0.10     # plan_checker flags loans at or above this yearly rate

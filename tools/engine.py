@@ -12,12 +12,12 @@ Year order (k = 0 is the current year, amounts in today's dollars):
     1. grow every account for the year
     2. add income (salaries grow with raises), pay taxes
     3. add 401(k)/Roth contributions (employee + employer match)
-    4. pay expenses, goals (down payment), mortgage
+    4. pay expenses, goals (down payment), mortgage, existing loan payments
     5. surplus -> save `surplus_saved.pct` of it, rest is spent
        shortage -> draw from cash, then brokerage; anything left is UNFUNDED
   Retirement years (everyone has retired):
-    1. withdraw this year's need (spending goal + mortgage + goals
-       - Social Security) in order cash -> brokerage -> 401(k) -> Roth
+    1. withdraw this year's need (spending goal + mortgage + goals + loan
+       payments - Social Security) in order cash -> brokerage -> 401(k) -> Roth
     2. grow what is left
   Withdrawing before growth in retirement is the conservative order.
 
@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 from config.loader import load_assumptions
-from models.profile import HouseholdProfile, _effective_k401_limit
+from models.profile import HouseholdProfile, _effective_k401_limit, amortize_year
 from config.loader import k401_limits as _k401_limits
 
 INVESTED_TYPES = ("non_qualified", "qualified", "roth")
@@ -234,6 +234,10 @@ def simulate(
         a.name for a in profile.accounts if a.type in INVESTED_TYPES and a.holdings is None
     ]
 
+    # Existing debts: fixed nominal monthly payments until each balance is $0
+    debt_balances = {d.name: d.balance for d in profile.debts or []}
+    debts = {d.name: d for d in profile.debts or []}
+
     # Mortgages: fixed nominal payment from the purchase year for the loan term
     mortgages: list[tuple[int, int, float]] = []   # (first_year, last_year, payment)
 
@@ -264,6 +268,12 @@ def simulate(
                 goal_outflow += cost
         mortgage = sum(p for first, last, p in mortgages if first <= year <= last)
 
+        # --- existing loans: pay this year's payments (not inflated: loan payments are fixed) ---
+        debt_payments = 0.0
+        for name, d in debts.items():
+            paid, debt_balances[name] = amortize_year(debt_balances[name], d.rate, d.monthly_payment)
+            debt_payments += paid
+
         # --- Social Security (whoever has reached their claim age) ---
         ss_income = 0.0
         for m in profile.members:
@@ -274,7 +284,7 @@ def simulate(
         if retired:
             # 1) withdraw first (conservative), 2) then grow
             spending = (profile.retirement_spending_goal or 0.0) * index
-            need = spending + mortgage + goal_outflow
+            need = spending + mortgage + goal_outflow + debt_payments
             net_need = max(need - ss_income, 0.0)
             unmet, taken = _withdraw(balances, acct_types, net_need, WITHDRAWAL_ORDER,
                                      settings.withdrawal_tax_rate)
@@ -284,7 +294,7 @@ def simulate(
                 ret, _ = account_return(accounts[name], settings, r)
                 balances[name] *= (1 + ret)
             row.update(spending=spending, mortgage=mortgage, goal_outflow=goal_outflow,
-                       ss_income=ss_income, need_from_savings=net_need,
+                       debt_payments=debt_payments, ss_income=ss_income, need_from_savings=net_need,
                        withdrawals=taken, unmet=unmet)
         else:
             # 1) grow
@@ -338,7 +348,7 @@ def simulate(
             )
 
             take_home = gross - taxes - employee_total + ss_income
-            surplus = take_home - expenses - goal_outflow - mortgage
+            surplus = take_home - expenses - goal_outflow - mortgage - debt_payments
             saved = funded = unfunded = 0.0
             if surplus >= 0:
                 if profile.surplus_saved is not None:
@@ -357,13 +367,14 @@ def simulate(
                        state_tax=state, employee_contributions=employee_total,
                        employer_contributions=employer_total, ss_income=ss_income,
                        expenses=expenses, goal_outflow=goal_outflow, mortgage=mortgage,
-                       take_home=take_home, surplus=surplus, surplus_saved=saved,
+                       debt_payments=debt_payments, take_home=take_home, surplus=surplus, surplus_saved=saved,
                        shortage_covered_by_savings=funded, unfunded_shortage=unfunded)
 
         # end-of-year snapshot
         index *= (1 + r.inflation)
         total = sum(balances.values())
         row.update(balances=dict(balances), total_balance=total,
+                   debts_remaining=sum(debt_balances.values()),
                    total_balance_today=total / index, inflation_index=index)
         result.years.append(row)
 

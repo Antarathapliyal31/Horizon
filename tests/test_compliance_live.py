@@ -23,7 +23,7 @@ TOOL_VIEW = {
     "tax_strategies": {"roth_conversion": {"total_federal_tax": 136277}},
 }
 GOOD = {"direct_answer": "You have about a 59.6% chance your money lasts through the plan.",
-        "what_it_means": "In most simulated markets the money lasts, but in some it runs short.",
+        "what_it_means": "In about six of ten simulated markets the money lasts; in the rest it runs short.",
         "what_you_can_change": "", "warnings": "Buying the house in 2029 leaves a shortage that year."}
 
 

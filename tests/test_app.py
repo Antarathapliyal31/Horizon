@@ -130,6 +130,39 @@ def test_wizard_next_saves_a_draft_and_shows_the_next_page():
     assert fake.stored["draft"]["answers"]["m0_name"] == "Sam"
 
 
+def test_debts_page_draws_each_debt_on_one_row_and_saves():
+    from tests.test_intake import SAVINGS
+    answers = {"m0_name": "Sam", "m0_age": 36, "m0_income": 185000.0, "m0_retirement_age": 60,
+               "marital_status": "single", **SAVINGS, "k401_employee_pct": 7.0,
+               "k401_match_cap_pct": 3.5, "rent_monthly": 0.0, "other_expenses": 30000.0,
+               "has_debts": "yes"}
+    fake = Fake(stored={"draft": {"answers": answers}})
+    at = _app(fake)
+    assert not at.exception
+    assert at.subheader[0].value == "Your debts"
+    assert len(at.columns) >= 12                         # 4 debts x 3 boxes (+ buttons)
+    for fid in ("mortgage", "student_loan", "credit_card"):
+        for part in ("balance", "payment", "rate"):
+            at.number_input(key=f"w-debts-{fid}_{part}").set_value(0)
+    at.number_input(key="w-debts-car_loan_balance").set_value(20000)
+    at.number_input(key="w-debts-car_loan_payment").set_value(500)
+    at.number_input(key="w-debts-car_loan_rate").set_value(7.0)
+    _button(at, "Next").click().run()
+    assert not at.exception
+    assert at.subheader[0].value == "Retirement goals"
+    assert fake.stored["draft"]["answers"]["car_loan_balance"] == 20000
+
+
+def test_old_profile_is_asked_about_debts_on_login():
+    fake = Fake(stored=_family(debts=None).model_dump(mode="json"))
+    at = _app(fake)
+    assert at.subheader[0].value == "A few details are missing"
+    at.selectbox(key="w-gaps-has_debts").set_value("no")
+    _button(at, "Finish").click().run()
+    assert not at.exception
+    assert fake.stored["debts"] == []
+
+
 # ---------------------------------------------------------------------------
 # Main page
 # ---------------------------------------------------------------------------

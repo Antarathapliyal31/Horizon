@@ -37,9 +37,16 @@ YEAR = 2026
 
 
 def _profiles() -> dict:
+    from models.profile import Debt
     from tests.test_finance_tools import _family, _k401_household
+    debts = [Debt(name="Student loans", type="student_loan", balance=28_000, rate=0.055,
+                  monthly_payment=320),
+             Debt(name="Credit card", type="credit_card", balance=6_500, rate=0.24,
+                  monthly_payment=250)]
     return {"family": _family().model_dump(mode="json"),
-            "single": _k401_household(risk_tolerance="balanced").model_dump(mode="json")}
+            "single": _k401_household(risk_tolerance="balanced").model_dump(mode="json"),
+            "indebted": _k401_household(risk_tolerance="balanced",
+                                        debts=debts).model_dump(mode="json")}
 
 
 class Runner:
