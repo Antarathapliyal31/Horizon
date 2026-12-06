@@ -47,9 +47,12 @@ class Field:
     options: tuple[tuple[str, str], ...] = ()       # dropdowns: (stored value, label)
     help: str = ""                                  # small grey text under the box
     group: str = ""                                 # boxes with the same group share a row
+    optional: bool = False                          # blank is a valid answer (saved as None)
 
     def validate(self, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
+            if self.optional:
+                return None
             raise FieldError(self.hint)
         if isinstance(value, bool):                 # True/False is never a valid answer
             raise FieldError(self.hint)
@@ -81,6 +84,12 @@ class Page:
     @property
     def field_ids(self) -> list[str]:
         return [f.id for f in self.fields]
+
+    @property
+    def required_ids(self) -> list[str]:
+        """Boxes that must have an answer before the page counts as done (optional
+        boxes, like Social Security, never send someone back to a page)."""
+        return [f.id for f in self.fields if not f.optional]
 
 
 def _has_debts(a: dict) -> bool:
@@ -117,6 +126,16 @@ DEBT_TYPES = (
 )
 
 
+def _ss_field(i: int) -> Field:
+    who = (lambda a: "Your") if i == 0 else (lambda a: _cap(f"{_partner(a)}'s"))
+    return Field(f"m{i}_ss_monthly",
+                 lambda a, w=who: f"{w(a)} estimated Social Security at 67, per month (optional)",
+                 "money", "Please enter a monthly amount of 0 or more, or leave it blank.", _money,
+                 help="Shown on your statement at ssa.gov/myaccount. Leave blank if you're not "
+                      "sure: Horizon will then assume none and flag it.",
+                 optional=True)
+
+
 def _debt_fields() -> tuple[Field, ...]:
     out = []
     for t, _, label in DEBT_TYPES:
@@ -147,6 +166,7 @@ PAGES: list[Page] = [
         Field("m0_retirement_age", lambda a: "Age you'd like to retire", "int",
               "Retirement age must be later than your current age and at most 80.",
               _field_adapter(Member, "retirement_age")),
+        _ss_field(0),
         Field("marital_status", lambda a: "Who is this plan for?", "choice",
               "Please choose who this plan is for.", options=MARITAL_OPTIONS),
     )),
@@ -161,6 +181,7 @@ PAGES: list[Page] = [
         Field("m1_retirement_age", lambda a: f"Age {_partner(a)} would like to retire", "int",
               "Retirement age must be later than their current age and at most 80.",
               _field_adapter(Member, "retirement_age")),
+        _ss_field(1),
     ), applies=_married),
     Page("savings", "Savings", (
         Field("cash_savings", lambda a: "Cash (checking and savings combined)", "money",
@@ -279,13 +300,17 @@ def prune(answers: dict) -> dict:
 def build_profile(answers: dict, current_year: int) -> HouseholdProfile:
     """Complete answers -> validated HouseholdProfile (raises ValidationError if not)."""
     cash_rate = float(load_assumptions()["returns"]["cash_default"])
+    def ss(i: int):          # asked per month (as ssa.gov shows it), stored per year
+        monthly = answers.get(f"m{i}_ss_monthly")
+        return monthly * 12 if monthly is not None else None
+
     members = [Member(name=answers["m0_name"], age=answers["m0_age"],
                       annual_income=answers["m0_income"],
-                      retirement_age=answers["m0_retirement_age"])]
+                      retirement_age=answers["m0_retirement_age"], ss_estimate=ss(0))]
     if answers["marital_status"] == "married":
         members.append(Member(name=answers["m1_name"], age=answers["m1_age"],
                               annual_income=answers["m1_income"],
-                              retirement_age=answers["m1_retirement_age"]))
+                              retirement_age=answers["m1_retirement_age"], ss_estimate=ss(1)))
     owner = members[0].name
 
     # Simplification: all accounts start under the first member; details can be

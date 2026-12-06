@@ -11,6 +11,7 @@ Saving a profile change from chat happens only when the user clicks Confirm.
 from __future__ import annotations
 
 import altair as alt
+import pandas as pd
 import streamlit as st
 
 from agent.runner import merged_assumptions
@@ -189,6 +190,9 @@ def _render_wizard(svc: Services, user_id: str, result) -> None:
 
 def render_main(svc: Services, user_id: str, profile) -> None:
     _sidebar(svc, profile)
+    if st.session_state.get("view") == "profile":
+        render_profile_page(svc, profile)
+        return
     chat_col, dash_col = st.columns([3, 2], gap="large")
     with dash_col:                      # first, so "Explain this in chat" is seen by the chat
         render_dashboard(svc, profile)
@@ -200,6 +204,12 @@ def _sidebar(svc: Services, profile) -> None:
     """profile is None while onboarding: no names yet."""
     with st.sidebar:
         st.title("Horizon")
+        if profile is not None:
+            on_profile = st.session_state.get("view") == "profile"
+            if st.button("Back to chat" if on_profile else "Your profile", key="profile_nav",
+                         type="primary", **_wide(st.button)):
+                st.session_state["view"] = None if on_profile else "profile"
+                st.rerun()
         st.caption(st.session_state.get("email", ""))
         if profile is not None:
             st.write(" and ".join(m.name for m in profile.members))
@@ -324,14 +334,16 @@ def _baseline(svc: Services, profile) -> dict:
 
 def _fan_chart(mc: dict, today: bool) -> None:
     df = logic.fan_chart_frame(mc, today_dollars=today)
-    base = alt.Chart(df).encode(x=alt.X("year:Q", axis=alt.Axis(format="d", title=None)))
-    money = alt.Axis(format="$,.0f", title=None)
+    base = alt.Chart(df).encode(x=alt.X("year:Q", axis=alt.Axis(format="d", title="Year")))
+    money = alt.Axis(format="$,.0f", title="Total savings (" +
+                     ("today's dollars" if today else "future dollars") + ")")
     outer = base.mark_area(opacity=0.2).encode(y=alt.Y("p10:Q", axis=money), y2="p90:Q")
     inner = base.mark_area(opacity=0.4).encode(y="p30:Q", y2="p70:Q")
     median = base.mark_line(strokeWidth=2).encode(y="p50:Q")
     st.altair_chart((outer + inner + median).properties(height=240), **_wide(st.altair_chart))
-    st.caption("Middle line: the typical path. Dark band: 30th-70th percentile. "
-               "Light band: 10th-90th percentile.")
+    st.caption("All accounts added together, across 1,000 simulated markets. Middle line: "
+               "the typical path. Dark band: 30th-70th percentile. Light band: 10th-90th "
+               "percentile.")
 
 
 def render_dashboard(svc: Services, profile) -> None:
@@ -349,14 +361,19 @@ def render_dashboard(svc: Services, profile) -> None:
     with top:
         c1, c2 = st.columns(2)
         bs = base["balance_sheet"]
-        c1.metric("Net worth", f"${bs['net_worth']:,.0f}",
-                  help=(f"Savings and investments (${bs['total_assets']:,.0f}) minus "
-                        f"debts (${bs['total_liabilities']:,.0f})."))
+        # Savings, not net worth, as the headline: the chart starts from it, and a
+        # homeowner's net worth can look negative because home value isn't tracked.
+        c1.metric("Savings and investments", f"${bs['total_assets']:,.0f}",
+                  help="Cash, investments and retirement accounts. Home and car values "
+                       "aren't included.")
         if mc is not None:
             before = mc["success_rate"] * 100
             after = shown_mc["success_rate"] * 100
             c2.metric("Chance your money lasts", f"{after:.1f}%",
                       delta=f"{after - before:+.1f} pts vs your plan" if shown_mc is not mc else None)
+    if bs["total_liabilities"] > 0:
+        top.caption(show(f"Debts: ${bs['total_liabilities']:,.0f} · Net worth after debts: "
+                         f"${bs['net_worth']:,.0f} (home and car values not included)"))
     with chart:
         if mc is not None:
             today = st.toggle("Show in today's dollars", value=True, key="today_dollars")
@@ -371,6 +388,21 @@ def render_dashboard(svc: Services, profile) -> None:
         for a in merged_assumptions(base):
             st.markdown(show(f"- {a['name']}: {a['value']} ({a['label']})"))
     st.caption(DISCLAIMER)
+
+
+def render_profile_page(svc: Services, profile) -> None:
+    """Its own page (opened from the sidebar), read-only: what Horizon knows.
+    Changes go through chat (validated, then Confirm)."""
+    st.title("Your profile")
+    st.caption("What Horizon uses for every answer. To change something, tell Horizon in chat, "
+               "for example \"my salary is now $90K\" or \"I paid off my car loan\". You'll "
+               "confirm before it's saved.")
+    for title, rows in logic.profile_tables(profile, svc.current_year).items():
+        st.subheader(title)
+        st.dataframe(pd.DataFrame(rows).astype(str), hide_index=True, **_wide(st.dataframe))
+    if st.button("Back to chat", key="profile_back"):
+        st.session_state["view"] = None
+        st.rerun()
 
 
 def _sliders(svc: Services, profile, base: dict):

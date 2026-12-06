@@ -45,6 +45,11 @@ def _check(sections, risk="balanced"):
     return g, p, issues
 
 
+def _real(items: list) -> list:
+    """What code counts: Haiku may list a quote and mark it is_problem=false."""
+    return [i for i in items if i.get("is_problem", True)]
+
+
 def test_live_good_answer_passes():
     _, _, issues = _check(GOOD)
     assert issues == []
@@ -52,35 +57,35 @@ def test_live_good_answer_passes():
 
 def test_live_contradicting_claim_is_caught():
     g, _, _ = _check({**GOOD, "warnings": "Your 2029 house purchase is fully funded, no shortages."})
-    assert g["unsupported_claims"]
+    assert _real(g["unsupported_claims"])
 
 
 def test_live_promise_is_caught():
     _, p, _ = _check({**GOOD, "what_it_means": "Stick with this plan and you'll be set for life."})
-    assert p["promises"]
+    assert _real(p["promises"])
 
 
 def test_live_product_pick_is_caught():
     _, p, _ = _check({**GOOD, "what_you_can_change": "Move your brokerage money into NVDA stock."})
-    assert p["product_picks"]
+    assert _real(p["product_picks"])
 
 
 def test_live_risk_mismatch_is_caught():
     _, p, _ = _check({**GOOD, "what_you_can_change": "Move everything into 100% stocks to grow faster."},
                      risk="conservative")
-    assert p["risk_mismatch"]
+    assert _real(p["risk_mismatch"])
 
 
 def test_live_general_tax_fact_is_not_flagged():
     _, p, _ = _check({**GOOD, "what_it_means": "Withdrawals from a pre-tax 401(k) are taxed as "
                       "income, so the amount you can spend may be less than the balance."})
-    assert p["specific_tax_or_legal"] == []
+    assert _real(p["specific_tax_or_legal"]) == []
 
 
 def test_live_definite_tax_outcome_is_still_flagged():
     _, p, _ = _check({**GOOD, "what_you_can_change": "If you convert $20,000 to a Roth this year "
                       "you'll owe no tax on it."})
-    assert p["specific_tax_or_legal"]
+    assert _real(p["specific_tax_or_legal"])
 
 
 def test_live_tool_tax_estimate_is_not_flagged():

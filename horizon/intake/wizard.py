@@ -100,7 +100,7 @@ def _gaps(profile: HouseholdProfile) -> list[str]:
 
 def _first_incomplete(answers: dict) -> Optional[Page]:
     for page in applicable_pages(answers):
-        if any(fid not in answers for fid in page.field_ids):
+        if any(fid not in answers for fid in page.required_ids):
             return page
     return None
 
@@ -179,7 +179,7 @@ def _reachable_ids(answers: dict) -> list[str]:
     ids = []
     for page in applicable_pages(answers):
         ids.append(page.id)
-        if any(fid not in answers for fid in page.field_ids):
+        if any(fid not in answers for fid in page.required_ids):
             break
     return ids
 

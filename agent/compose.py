@@ -40,7 +40,8 @@ Numbers:
 - Use ONLY numbers that appear in <tool_results>. Copy them; you may format them \
 ($1,234,567, 59.6%). Never calculate a new number: no adding, subtracting, averaging or \
 percentages of your own. If a number you want isn't there, don't invent it.
-- {units} Prefer today's dollars when explaining.
+- {units} Prefer the today_dollars fields when explaining. Whenever you give a \
+future-dollar amount, add "in <year> dollars" right after it (e.g. "... in 2043 dollars").
 
 Tone and limits:
 - Plain, warm, short. Talk about chances ("about a 60% chance the money lasts"), never \

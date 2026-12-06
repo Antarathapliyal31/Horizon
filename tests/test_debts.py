@@ -256,3 +256,51 @@ def test_plan_step_knows_about_debts():
     assert {"add_debt", "remove_debt"} <= set(item["properties"]["op"]["enum"])
     assert household_brief(_with_debts(CAR))["debts"] == [{"name": "Car loan", "type": "car_loan"}]
     assert household_brief(_k401_household(debts=None))["debts"] is None
+
+
+# ---------------------------------------------------------------------------
+# Social Security in the wizard (optional) and "Your profile"
+# ---------------------------------------------------------------------------
+
+def test_social_security_is_optional_and_saved_per_year():
+    blank, _ = _run(_pages(SPENDING))
+    assert all(m.ss_estimate is None for m in blank.profile.members)
+    with_ss, _ = _run([("about_you", {**ABOUT_SAM, "m0_ss_monthly": 2500}),
+                       ("partner", {**PARTNER, "m1_ss_monthly": ""})] + _pages(SPENDING)[2:])
+    sam, riya = with_ss.profile.members
+    assert sam.ss_estimate == 30_000 and riya.ss_estimate is None
+
+
+def test_social_security_box_rejects_negative_amounts():
+    r = wizard.submit_page({}, "about_you", {**ABOUT_SAM, "m0_ss_monthly": -5}, YEAR)
+    assert r.save is None and "m0_ss_monthly" in r.errors
+
+
+def test_profile_tables_show_what_horizon_knows():
+    from horizon.ui.logic import profile_tables
+    t = profile_tables(_with_debts(CAR), 2026)
+    assert list(t) == ["People", "Accounts", "401(k) contributions", "Debts", "Retirement plan"]
+    assert t["Debts"][0]["Paid off in"] == 2029 and t["Debts"][0]["Rate"] == "7%"
+    assert t["People"][0]["Social Security (yearly, at 67)"] == "Not entered"
+    assert profile_tables(_k401_household(debts=None), 2026)["Retirement plan"][0]["Debts"] \
+        == "Not asked yet"
+
+
+def test_roth_conversions_also_come_in_todays_dollars():
+    from tools.tax_strategies import tax_strategies
+    rc = tax_strategies(_family(), 2026)["roth_conversions"]
+    assert rc["available"]
+    s = rc["scenarios"]["fill_12pct"]
+    assert 0 < s["total_converted_today_dollars"] < s["total_converted"]
+    assert 0 < s["total_federal_tax_today_dollars"] < s["total_federal_tax"]
+
+
+def test_writer_must_label_future_dollars():
+    from agent.compose import COMPOSE_SYSTEM
+    assert 'in <year> dollars' in COMPOSE_SYSTEM and "today_dollars fields" in COMPOSE_SYSTEM
+
+
+def test_drafts_saved_before_the_social_security_box_dont_go_back():
+    about = {"m0_name": "Taylor", "m0_age": 40, "m0_income": 120000.0,
+             "m0_retirement_age": 65, "marital_status": "single"}
+    assert wizard.next_step({"draft": {"answers": about}}, YEAR).page.id == "savings"

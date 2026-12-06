@@ -167,6 +167,7 @@ def _roth_conversions(profile: HouseholdProfile, start_year: int, settings: Sett
         top = _bracket_top(brackets, rate)
         remaining = balance_left
         years, total_conv, total_tax = [], 0.0, 0.0
+        conv_today = tax_today = 0.0            # same amounts in today's buying power
         for year in range(window_start, window_end + 1):
             row = by_year.get(year)
             if row is None:
@@ -184,12 +185,18 @@ def _roth_conversions(profile: HouseholdProfile, start_year: int, settings: Sett
             remaining -= conv
             total_conv += conv
             total_tax += tax
-            years.append({"year": year, "convert": conv, "federal_tax_on_conversion": tax})
+            conv_today += conv / index
+            tax_today += tax / index
+            years.append({"year": year, "convert": conv, "federal_tax_on_conversion": tax,
+                          "convert_today_dollars": conv / index,
+                          "federal_tax_today_dollars": tax / index})
         scenarios[f"fill_{int(rate * 100)}pct"] = {
             "bracket": rate,
             "years": years,
             "total_converted": total_conv,
             "total_federal_tax": total_tax,
+            "total_converted_today_dollars": conv_today,
+            "total_federal_tax_today_dollars": tax_today,
             "average_tax_rate_on_conversions": (total_tax / total_conv) if total_conv else 0.0,
             "pre_tax_balance_left_after_window": max(remaining, 0.0),
         }

@@ -10,6 +10,7 @@ horizon/ui/logic.py — the dashboard's numbers and words, with no Streamlit in 
 - whatif_question():   turns the slider settings into a chat question with the exact numbers,
                        so "Explain this in chat" passes rule 3 (numbers must be in the message)
 - fan_chart_frame():   the Monte Carlo fan chart as a table for the chart
+- profile_tables():    the saved profile as small read-only tables ("Your profile")
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typing import Optional
 
 import pandas as pd
 
-from models.profile import HouseholdProfile
+from models.profile import HouseholdProfile, debt_payoff_year
 from tools.balance_sheet import balance_sheet
 from tools.engine import settings_from_config
 from tools.monte_carlo import monte_carlo
@@ -129,3 +130,59 @@ def fan_chart_frame(mc: dict, today_dollars: bool = True) -> pd.DataFrame:
     fc = mc["fan_chart"]
     data = fc["today_dollars" if today_dollars else "future_dollars"]
     return pd.DataFrame({"year": fc["years"], **{f"p{k}": v for k, v in data.items()}})
+
+
+# ---------------------------------------------------------------------------
+# "Your profile": what Horizon knows, in plain words (read-only)
+# ---------------------------------------------------------------------------
+
+_ACCOUNT_KIND = {"cash": "Cash", "non_qualified": "Taxable investments",
+                 "qualified": "Pre-tax retirement", "roth": "Roth"}
+_DEBT_KIND = {"mortgage": "Mortgage", "student_loan": "Student loan", "car_loan": "Car loan",
+              "credit_card": "Credit card", "other": "Other"}
+
+
+def _money(x: Optional[float]) -> str:
+    return "Not entered" if x is None else f"${x:,.0f}"
+
+
+def profile_tables(profile: HouseholdProfile, year: int) -> dict[str, list[dict]]:
+    """Section title -> rows (column -> text). Empty sections are left out."""
+    out: dict[str, list[dict]] = {}
+    out["People"] = [{
+        "Name": m.name, "Age": m.age, "Salary": _money(m.annual_income),
+        "Bonus": _money(m.bonus), "Retires at": m.retirement_age,
+        "Social Security (yearly, at 67)": _money(m.ss_estimate),
+        "Claims at": m.ss_claim_age} for m in profile.members]
+    out["Accounts"] = [{
+        "Account": a.name, "Kind": _ACCOUNT_KIND[a.type], "Owner": a.owner,
+        "Balance": _money(a.balance),
+        "Stocks / bonds": (f"{a.holdings.stocks:g}% / {a.holdings.bonds:g}%" if a.holdings
+                           else ("Cash" if a.type == "cash" else "Not entered"))}
+        for a in profile.accounts]
+    if profile.contributions:
+        out["401(k) contributions"] = [{
+            "Account": c.account, "You put in": f"{c.employee_pct:g}% of salary",
+            "Employer match": (f"{c.employer_match_pct:g}% up to {c.employer_match_cap_pct:g}% "
+                               f"of salary" if c.employer_match_cap_pct else "None")}
+            for c in profile.contributions]
+    if profile.expenses:
+        out["Yearly spending"] = [{
+            "Item": e.name, "Per year (today's dollars)": _money(e.yearly_amount),
+            "From": e.start_year, "Until": e.end_year or "Ongoing"} for e in profile.expenses]
+    if profile.debts:
+        out["Debts"] = [{
+            "Debt": d.name, "Kind": _DEBT_KIND[d.type], "Owed": _money(d.balance),
+            "Rate": f"{d.rate * 100:g}%", "Monthly payment": _money(d.monthly_payment),
+            "Paid off in": debt_payoff_year(d, year)} for d in profile.debts]
+    if profile.goals:
+        out["Goals"] = [{"Goal": g.name, "Year": g.target_year,
+                         "Amount (today's dollars)": _money(g.amount)} for g in profile.goals]
+    out["Retirement plan"] = [{
+        "Yearly spending in retirement (today's dollars)": _money(profile.retirement_spending_goal),
+        "Risk tolerance": (profile.risk_tolerance or "Not entered").capitalize(),
+        "Leftover money saved": (f"{profile.surplus_saved.pct:g}% into {profile.surplus_saved.account}"
+                                 if profile.surplus_saved else "Not entered"),
+        "Debts": ("Not asked yet" if profile.debts is None
+                  else f"{len(profile.debts)} listed" if profile.debts else "None")}]
+    return out

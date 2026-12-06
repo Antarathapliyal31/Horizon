@@ -168,6 +168,24 @@ def test_old_profile_is_asked_about_debts_on_login():
     assert fake.stored["debts"] == []
 
 
+def test_your_profile_opens_its_own_page_from_the_sidebar():
+    from models.profile import Debt
+    car = Debt(name="Car loan", type="car_loan", balance=20000, rate=0.07, monthly_payment=500)
+    fake = Fake(stored=_family(debts=[car]).model_dump(mode="json"))
+    at = _app(fake)
+    assert not at.exception
+    assert any("Net worth after debts" in c.value for c in at.caption)
+    _button(at, "Your profile").click().run()
+    assert not at.exception
+    assert "Your profile" in [t.value for t in at.title]
+    titles = [h.value for h in at.subheader]
+    for t in ("People", "Accounts", "Debts", "Goals", "Retirement plan"):
+        assert t in titles
+    assert "Chat" not in titles                          # a page of its own
+    _button(at, "Back to chat").click().run()
+    assert "Chat" in [h.value for h in at.subheader]
+
+
 def test_chat_works_while_the_profile_is_incomplete():
     """A new user can write before finishing the form: every message still goes through
     the guardrail (crisis / hardship replies); planning questions get 'finish your profile'."""
@@ -196,7 +214,7 @@ def test_dashboard_is_filled_on_login():
     at, _ = _main()
     assert not at.exception
     metrics = {m.label: m.value for m in at.metric}
-    assert metrics["Net worth"] == "$163,000"
+    assert metrics["Savings and investments"] == "$163,000"
     assert metrics["Chance your money lasts"] == "59.6%"
     assert any("Things to watch" in m.value for m in at.markdown)
     assert any("Move a slider" in i.value for i in at.info)
