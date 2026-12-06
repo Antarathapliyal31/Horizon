@@ -67,6 +67,8 @@ def test_single_words_are_swapped_keeping_capitals():
 @pytest.mark.parametrize("text", [
     "There is no guaranteed return.", "Returns are not guaranteed.", "Nothing is risk-free.",
     "It isn't risk-free.",
+    "There's about a 59.6% chance the money lasts, so it's far from guaranteed.",  # eval bug
+    "A good outcome is hardly guaranteed.",
 ])
 def test_negations_are_left_alone(text):
     assert apply_swaps(text)[0] == text
@@ -199,6 +201,45 @@ def test_policy_issues_each_get_a_label():
     r = _check(_final(), judge)
     for label in ("Promise", "Specific product", "Too risky", "Specific tax or legal"):
         assert label in r.feedback
+
+
+def test_items_haiku_marks_as_fine_are_ignored():
+    fine = {"quote": "about $136,277 in federal tax", "problem": "Estimate from the tool, "
+            "presented as an estimate: no violation.", "fix": "None needed.", "is_problem": False}
+    judge = FakeJudge(grounding={"unsupported_claims": [fine], "answers_the_question": True},
+                      policy={"promises": [], "product_picks": [], "risk_mismatch": [],
+                              "specific_tax_or_legal": [fine]})
+    r = _check(_final(), judge)
+    assert r.decision == "pass" and r.issues == []
+
+
+def test_items_marked_as_problems_still_count():
+    bad = {"quote": "you'll owe no tax", "problem": "Certain tax outcome.", "fix": "Drop it.",
+           "is_problem": True}
+    judge = FakeJudge(policy={"promises": [], "product_picks": [], "risk_mismatch": [],
+                              "specific_tax_or_legal": [bad]})
+    r = _check(_final(), judge)
+    assert r.decision == "retry" and "Specific tax or legal" in r.feedback
+
+
+def test_every_haiku_item_must_say_whether_it_is_a_problem():
+    for schema in (GROUNDING_SCHEMA, POLICY_SCHEMA):
+        for prop in schema["properties"].values():
+            if prop.get("type") == "array":
+                assert "is_problem" in prop["items"]["required"]
+
+
+def test_writer_and_grounding_check_share_one_units_rule():
+    from agent.compliance import GROUNDING_SYSTEM
+    from agent.compose import COMPOSE_SYSTEM, MONEY_UNITS_RULE
+    assert MONEY_UNITS_RULE in COMPOSE_SYSTEM and MONEY_UNITS_RULE in GROUNDING_SYSTEM
+    assert "{units}" not in COMPOSE_SYSTEM and "{units}" not in GROUNDING_SYSTEM
+
+
+def test_tax_rule_allows_estimates_but_not_certain_outcomes():
+    from agent.compliance import POLICY_SYSTEM
+    assert "ESTIMATES from the plan's projections" in POLICY_SYSTEM
+    assert "CERTAIN statement" in POLICY_SYSTEM and "{only_real}" not in POLICY_SYSTEM
 
 
 def test_after_max_retries_it_falls_back():

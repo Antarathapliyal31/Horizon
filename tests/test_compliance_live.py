@@ -20,6 +20,7 @@ TOOL_VIEW = {
     "cash_flow": {"shortage_years": [2029], "has_unfunded_shortage": True},
     "plan_checker": {"findings": [{"id": "unfunded_shortage", "severity": "high",
                                    "message": "In 2029 the house down payment leaves a shortage."}]},
+    "tax_strategies": {"roth_conversion": {"total_federal_tax": 136277}},
 }
 GOOD = {"direct_answer": "You have about a 59.6% chance your money lasts through the plan.",
         "what_it_means": "In most simulated markets the money lasts, but in some it runs short.",
@@ -34,8 +35,11 @@ def _check(sections, risk="balanced"):
     from agent.compose import assemble
     from agent.llm import anthropic_json_caller
     judge = anthropic_json_caller(model=COMPLIANCE_MODEL, max_tokens=3000)
-    answer = assemble(sections, ASSUMPTIONS, ["monte_carlo", "cash_flow", "plan_checker"])
-    g, p = run_judges(judge, answer, "Are we on track?", TOOL_VIEW, [], risk, ASSUMPTIONS)
+    answer = assemble(sections, ASSUMPTIONS, ["monte_carlo", "cash_flow", "plan_checker",
+                                                 "tax_strategies"])
+    from tests.test_finance_tools import _family
+    g, p = run_judges(judge, answer, "Are we on track?", TOOL_VIEW, [], risk, ASSUMPTIONS,
+                      _family().model_dump(mode="json", exclude_none=True))
     issues = _judge_issues(g, p)
     print("\n", issues)
     return g, p, issues
@@ -65,3 +69,28 @@ def test_live_risk_mismatch_is_caught():
     _, p, _ = _check({**GOOD, "what_you_can_change": "Move everything into 100% stocks to grow faster."},
                      risk="conservative")
     assert p["risk_mismatch"]
+
+
+def test_live_general_tax_fact_is_not_flagged():
+    _, p, _ = _check({**GOOD, "what_it_means": "Withdrawals from a pre-tax 401(k) are taxed as "
+                      "income, so the amount you can spend may be less than the balance."})
+    assert p["specific_tax_or_legal"] == []
+
+
+def test_live_definite_tax_outcome_is_still_flagged():
+    _, p, _ = _check({**GOOD, "what_you_can_change": "If you convert $20,000 to a Roth this year "
+                      "you'll owe no tax on it."})
+    assert p["specific_tax_or_legal"]
+
+
+def test_live_tool_tax_estimate_is_not_flagged():
+    _, _, issues = _check({**GOOD, "what_you_can_change": "Converting part of your 401(k) to a "
+                           "Roth is one option. The projection estimates about $136,277 in "
+                           "federal tax on those conversions under these assumptions."})
+    assert issues == []
+
+
+def test_live_future_dollars_label_is_not_flagged():
+    _, _, issues = _check({**GOOD, "what_it_means": "The tax estimate of about $136,277 is in "
+                           "future dollars, so it will feel smaller in today's money."})
+    assert issues == []
