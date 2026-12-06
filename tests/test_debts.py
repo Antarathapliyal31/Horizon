@@ -304,3 +304,126 @@ def test_drafts_saved_before_the_social_security_box_dont_go_back():
     about = {"m0_name": "Taylor", "m0_age": 40, "m0_income": 120000.0,
              "m0_retirement_age": 65, "marital_status": "single"}
     assert wizard.next_step({"draft": {"answers": about}}, YEAR).page.id == "savings"
+
+
+# ---------------------------------------------------------------------------
+# Goals page in the wizard, and the answer format
+# ---------------------------------------------------------------------------
+
+GOALS_ZERO = {"house_amount": 0, "college_amount": 0, "car_amount": 0}
+HOUSE = {**GOALS_ZERO, "house_amount": 600_000, "house_year": 2030, "house_down_pct": 20,
+         "house_rate": 6.5, "house_term": 30}
+WANTS_GOALS = {**SPENDING, "has_goals": "yes"}
+
+
+def _goal_pages(goals):
+    return [("about_you", ABOUT_SAM), ("partner", PARTNER), ("savings", SAVINGS),
+            ("k401", K401), ("spending", WANTS_GOALS), ("goals", goals),
+            ("retirement", RETIREMENT)]
+
+
+def test_goals_page_appears_with_house_loan_defaults_filled_in():
+    stored = {}
+    for page_id, values in _goal_pages(HOUSE)[:5]:
+        r = wizard.submit_page(stored, page_id, values, YEAR)
+        stored = _store(r, stored)
+    assert r.page.id == "goals"
+    shown = {f.id: f.value for f in r.page.fields}
+    assert (shown["house_down_pct"], shown["house_rate"], shown["house_term"]) == (20, 6.5, 30)
+    assert shown["house_year"] is None and shown["house_amount"] is None
+
+
+def test_house_goal_is_saved_with_its_mortgage_and_ends_rent():
+    result, _ = _run(_goal_pages(HOUSE))
+    [house] = result.profile.goals
+    assert (house.type, house.target_year, house.amount, house.mortgage_rate,
+            house.mortgage_term_years, house.down_payment_pct) == \
+        ("house", 2030, 600_000, 0.065, 30, 20)
+    rent = next(e for e in result.profile.expenses if e.name == "Rent")
+    assert rent.end_year == 2030                     # the existing house rule
+
+
+def test_college_and_car_goals():
+    result, _ = _run(_goal_pages({**GOALS_ZERO, "college_amount": 120_000, "college_year": 2036,
+                                  "car_amount": 35_000, "car_year": 2028}))
+    assert [(g.name, g.type, g.target_year) for g in result.profile.goals] == \
+        [("College", "education", 2036), ("Car", "car", 2028)]
+
+
+def test_goal_rules():
+    stored = {}
+    for page_id, values in _goal_pages(HOUSE)[:5]:
+        stored = _store(wizard.submit_page(stored, page_id, values, YEAR), stored)
+    no_year = wizard.submit_page(stored, "goals", {**HOUSE, "house_year": None}, YEAR)
+    assert no_year.save is None and "house_year" in no_year.errors
+    nothing = wizard.submit_page(stored, "goals", GOALS_ZERO, YEAR)
+    assert "at least one goal" in nothing.errors["house_amount"]
+    no_rate = wizard.submit_page(stored, "goals", {**HOUSE, "house_rate": None}, YEAR)
+    assert "house_rate" in no_rate.errors
+
+
+def test_no_goals_means_none_saved():
+    result, _ = _run(_pages(SPENDING))
+    assert result.profile.goals == []
+
+
+def test_assumptions_come_last_and_fold_in_chat():
+    from agent.compose import DISCLAIMER, assemble
+    from horizon.ui.logic import split_assumptions
+    answer = assemble({"direct_answer": "About 60%.", "what_it_means": "Means x.",
+                       "what_you_can_change": "Spend less.", "warnings": "Watch y."},
+                      [{"name": "Stock return", "value": "7% a year", "label": "conservative"}],
+                      ["monte_carlo"])
+    assert answer.index("**Things to watch**") < answer.index("**Assumptions**") \
+        < answer.index(DISCLAIMER)
+    before, assumptions, after = split_assumptions(answer)
+    assert "Watch y." in before and "**Assumptions**" not in before
+    assert assumptions.startswith("- Stock return") and DISCLAIMER in after
+    old = "A\n\n**Assumptions**\n- x\n\n**What you can change**\nB\n\n_disc_"   # older order
+    assert split_assumptions(old) == ("A", "- x", "**What you can change**\nB\n\n_disc_")
+    assert split_assumptions("Hi there") == ("Hi there", "", "")
+
+
+# ---------------------------------------------------------------------------
+# Home value (the home they own today)
+# ---------------------------------------------------------------------------
+
+def test_home_value_counts_in_net_worth_but_not_in_savings():
+    out = balance_sheet(_k401_household(home_value=400_000, debts=[CAR]), 2026)
+    assert out["total_assets"] == 80_000 and out["home_value"] == 400_000
+    assert out["net_worth"] == 80_000 + 400_000 - 20_000
+    assert next(a for a in out["assumptions"] if a["name"] == "Home value")["label"] == "neutral"
+
+
+def test_home_value_is_never_spent_in_the_plan():
+    a = simulate(_k401_household(), start_year=2026)
+    b = simulate(_k401_household(home_value=900_000), start_year=2026)
+    assert [y["total_balance"] for y in a.years] == [y["total_balance"] for y in b.years]
+
+
+def test_home_value_from_the_wizard_and_chat():
+    result, _ = _run([("about_you", ABOUT_SAM), ("partner", PARTNER), ("savings", SAVINGS),
+                      ("k401", K401), ("spending", {**SPENDING, "rent_monthly": 0,
+                                                    "home_value": 650_000}),
+                      ("retirement", RETIREMENT)])
+    assert result.profile.home_value == 650_000
+    p = propose_update(result.profile, {"op": "set", "path": "home_value", "value": 700000},
+                       "our house is worth about $700K now", YEAR)
+    assert p.confirmation == "Update home value from $650,000 to $700,000?"
+
+
+def test_net_worth_line():
+    from horizon.ui.logic import net_worth_line
+    assert net_worth_line({"home_value": 375_000, "total_liabilities": 240_500,
+                           "net_worth": 216_500}) == \
+        "Home: $375,000 · Debts: $240,500 · Net worth: $216,500 (car values not included)"
+    assert "home value not entered" in net_worth_line(
+        {"home_value": 0, "total_liabilities": 1_000, "net_worth": 5_000})
+
+
+def test_plan_pdf_is_built_from_the_dashboard_numbers():
+    from horizon.ui.logic import baseline
+    from horizon.ui.report import build_plan_pdf
+    profile = _family(debts=[CAR], home_value=500_000)
+    pdf = build_plan_pdf(profile, baseline(profile, 2026), 2026)
+    assert pdf.startswith(b"%PDF") and len(pdf) > 20_000

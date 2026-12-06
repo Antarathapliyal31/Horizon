@@ -11,6 +11,7 @@ horizon/ui/logic.py — the dashboard's numbers and words, with no Streamlit in 
                        so "Explain this in chat" passes rule 3 (numbers must be in the message)
 - fan_chart_frame():   the Monte Carlo fan chart as a table for the chart
 - profile_tables():    the saved profile as small read-only tables ("Your profile")
+- split_assumptions(): pulls the Assumptions section out of an answer so the chat can fold it
 """
 from __future__ import annotations
 
@@ -181,8 +182,76 @@ def profile_tables(profile: HouseholdProfile, year: int) -> dict[str, list[dict]
     out["Retirement plan"] = [{
         "Yearly spending in retirement (today's dollars)": _money(profile.retirement_spending_goal),
         "Risk tolerance": (profile.risk_tolerance or "Not entered").capitalize(),
+        "Home value": _money(profile.home_value),
         "Leftover money saved": (f"{profile.surplus_saved.pct:g}% into {profile.surplus_saved.account}"
                                  if profile.surplus_saved else "Not entered"),
         "Debts": ("Not asked yet" if profile.debts is None
                   else f"{len(profile.debts)} listed" if profile.debts else "None")}]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Chat: fold the Assumptions section of an answer
+# ---------------------------------------------------------------------------
+
+_ASSUMPTIONS_HEAD = "**Assumptions**\n"
+
+
+def split_assumptions(answer: str) -> tuple[str, str, str]:
+    """(before, assumptions, after). The Assumptions block runs from its heading to the next
+    section heading ("**...") or the disclaimer line ("_..."). Works for older answers that
+    still have it in the middle. No Assumptions section: (answer, "", "")."""
+    start = answer.find("\n\n" + _ASSUMPTIONS_HEAD)
+    if start < 0:
+        return answer, "", ""
+    body_start = start + 2 + len(_ASSUMPTIONS_HEAD)
+    ends = [i for i in (answer.find("\n\n**", body_start), answer.find("\n\n_", body_start))
+            if i >= 0]
+    end = min(ends) if ends else len(answer)
+    before = answer[:start]
+    after = answer[end:].lstrip("\n")
+    return before, answer[body_start:end], after
+
+
+def net_worth_line(bs: dict) -> str:
+    """The small line under the dashboard metrics."""
+    parts = []
+    if bs.get("home_value"):
+        parts.append(f"Home: ${bs['home_value']:,.0f}")
+    if bs.get("total_liabilities"):
+        parts.append(f"Debts: ${bs['total_liabilities']:,.0f}")
+    note = "car values not included" if bs.get("home_value") else \
+        "home value not entered; car values not included"
+    return " · ".join(parts + [f"Net worth: ${bs['net_worth']:,.0f}"]) + f" ({note})"
+
+
+# ---------------------------------------------------------------------------
+# "Recent changes" on Your profile (from profile_changes)
+# ---------------------------------------------------------------------------
+
+def _change_label(field: str) -> str:
+    """Wizard box ids and chat paths -> words a person reads."""
+    from horizon.intake.fields import FIELD_BY_ID
+    from horizon.intake.updates import _label
+    if field in FIELD_BY_ID:
+        return FIELD_BY_ID[field].label({})
+    if field == "profile":
+        return "Whole profile"
+    return _label(field).capitalize()
+
+
+def _short(value) -> str:
+    text = "" if value is None else str(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def change_rows(changes: list[dict]) -> list[dict]:
+    rows = []
+    for c in changes:
+        when = str(c.get("created_at") or "")[:10]
+        rows.append({"Date": when, "What changed": _change_label(c.get("field", "")),
+                     "From": _short(c.get("old_value")) or "Not set",
+                     "To": _short(c.get("new_value")),
+                     "How": {"intake": "Form", "chat": "Chat (confirmed)"}.get(
+                         c.get("source"), c.get("source") or "")})
+    return rows

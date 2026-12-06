@@ -51,7 +51,7 @@ class SaveAction:
 class FieldView:
     id: str
     label: str
-    kind: str                                   # text | int | money | percent | choice
+    kind: str                                   # text | int | year | money | percent | choice
     options: list[tuple[str, str]]              # dropdowns only: (value, label)
     help: str
     value: Any = None                           # pre-filled value, if any
@@ -110,6 +110,8 @@ def _first_incomplete(answers: dict) -> Optional[Page]:
 # ---------------------------------------------------------------------------
 
 def _field_view(f: Field, answers: dict, value: Any) -> FieldView:
+    if value is None and f.id not in answers:
+        value = f.default                       # e.g. a 30-year mortgage, pre-filled
     return FieldView(f.id, f.label(answers), f.kind, list(f.options), f.help, value, f.group)
 
 

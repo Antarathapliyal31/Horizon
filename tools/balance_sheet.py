@@ -33,6 +33,7 @@ def balance_sheet(profile: HouseholdProfile, start_year: int = 2026) -> dict:
               "paid_off_year": debt_payoff_year(d, start_year)}
              for d in profile.debts or [] if d.balance > 0]
     liabilities = sum(d["balance"] for d in debts)
+    home = profile.home_value or 0.0
     for g in groups.values():
         g["share_of_assets"] = (g["total"] / total_assets) if total_assets else 0.0
 
@@ -41,14 +42,21 @@ def balance_sheet(profile: HouseholdProfile, start_year: int = 2026) -> dict:
         "groups": groups,
         "total_assets": total_assets,
         "debts": debts,
+        "home_value": home,
         "total_liabilities": liabilities,
-        "net_worth": total_assets - liabilities,
+        # total_assets = savings and investments only (what can be spent); the home counts
+        # in net worth but never in the retirement math.
+        "net_worth": total_assets + home - liabilities,
         "assumptions": [
             {"name": "Account balances", "label": "neutral",
              "value": "As entered by the user; not verified against statements"},
             _debt_assumption(profile),
-            {"name": "Home and car values", "label": "conservative",
-             "value": "Not counted as assets; net worth uses savings and investments only"},
+            ({"name": "Home value", "label": "neutral",
+              "value": "As entered; counted in net worth, never spent in the retirement plan"}
+             if profile.home_value else
+             {"name": "Home value", "label": "conservative",
+              "value": "Not entered, so not counted in net worth"}),
+            {"name": "Car values", "label": "conservative", "value": "Not counted as assets"},
         ],
     }
 

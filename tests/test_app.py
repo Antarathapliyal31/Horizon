@@ -139,7 +139,7 @@ def test_debts_page_draws_each_debt_on_one_row_and_saves():
     from tests.test_intake import SAVINGS
     answers = {"m0_name": "Sam", "m0_age": 36, "m0_income": 185000.0, "m0_retirement_age": 60,
                "marital_status": "single", **SAVINGS, "k401_employee_pct": 7.0,
-               "k401_match_cap_pct": 3.5, "rent_monthly": 0.0, "other_expenses": 30000.0,
+               "k401_match_cap_pct": 3.5, "rent_monthly": 0.0, "other_expenses": 30000.0, "has_goals": "no",
                "has_debts": "yes"}
     fake = Fake(stored={"draft": {"answers": answers}})
     at = _app(fake)
@@ -174,7 +174,7 @@ def test_your_profile_opens_its_own_page_from_the_sidebar():
     fake = Fake(stored=_family(debts=[car]).model_dump(mode="json"))
     at = _app(fake)
     assert not at.exception
-    assert any("Net worth after debts" in c.value for c in at.caption)
+    assert any("Net worth:" in c.value and "home value not entered" in c.value for c in at.caption)
     _button(at, "Your profile").click().run()
     assert not at.exception
     assert "Your profile" in [t.value for t in at.title]
@@ -184,6 +184,62 @@ def test_your_profile_opens_its_own_page_from_the_sidebar():
     assert "Chat" not in titles                          # a page of its own
     _button(at, "Back to chat").click().run()
     assert "Chat" in [h.value for h in at.subheader]
+
+
+def test_profile_page_lists_recent_changes():
+    from dataclasses import replace
+    fake = Fake(stored=_family().model_dump(mode="json"))
+    at = AppTest.from_file("../app.py", default_timeout=60)
+    at.session_state["services"] = replace(fake.services(), load_changes=lambda uid: [
+        {"created_at": "2026-12-06T05:00:00Z", "source": "chat",
+         "field": "members.Sam.annual_income", "old_value": "185000", "new_value": "200000"}])
+    at.session_state["user_id"] = UID
+    at.run()
+    _button(at, "Your profile").click().run()
+    assert not at.exception
+    assert "Recent changes" in [h.value for h in at.subheader]
+    assert any("Download my plan" in str(e.proto) for e in at.get("download_button"))
+    table = at.dataframe[-1].value
+    assert list(table["What changed"]) == ["Sam's annual income"]
+    assert list(table["How"]) == ["Chat (confirmed)"]
+
+
+def test_suggested_questions_send_a_message():
+    at, fake = _main()
+    assert [b.label for b in at.sidebar.button][-2:] == ["New chat", "Sign out"]   # at the bottom
+    assert any("We want to buy a" in c.value for c in at.caption)
+    _button(at, "› Are we on track for retirement?").click().run()
+    assert not at.exception
+    assert fake.turns[-1][2] == "Are we on track for retirement?"
+
+
+def test_assumptions_are_folded_in_chat_answers():
+    answer = ("About 60%.\n\n**Things to watch**\nWatch y.\n\n**Assumptions**\n"
+              "- Stock return: 7% a year (conservative)\n\n_Horizon is an educational tool._")
+    at, fake = _main(turn_out={"answer": answer})
+    at.chat_input(key="chat_input").set_value("Are we on track?").run()
+    assert not at.exception
+    assert "Assumptions" in [e.label for e in at.expander]
+    assert not any("**Assumptions**" in m.value for m in at.markdown)
+
+
+def test_goals_page_draws_and_saves():
+    from tests.test_intake import SAVINGS
+    answers = {"m0_name": "Sam", "m0_age": 36, "m0_income": 185000.0, "m0_retirement_age": 60,
+               "marital_status": "single", **SAVINGS, "k401_employee_pct": 7.0,
+               "k401_match_cap_pct": 3.5, "rent_monthly": 2000.0, "other_expenses": 30000.0,
+               "has_debts": "no", "has_goals": "yes"}
+    fake = Fake(stored={"draft": {"answers": answers}})
+    at = _app(fake)
+    assert not at.exception and _form_title(at) == "Your goals"
+    assert at.number_input(key="w-goals-house_term").value == 30          # pre-filled
+    at.number_input(key="w-goals-house_amount").set_value(600000)
+    at.number_input(key="w-goals-house_year").set_value(2030)
+    at.number_input(key="w-goals-college_amount").set_value(0)
+    at.number_input(key="w-goals-car_amount").set_value(0)
+    _button(at, "Next").click().run()
+    assert not at.exception and _form_title(at) == "Retirement goals"
+    assert fake.stored["draft"]["answers"]["house_year"] == 2030
 
 
 def test_chat_works_while_the_profile_is_incomplete():
@@ -216,13 +272,15 @@ def test_dashboard_is_filled_on_login():
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Savings and investments"] == "$163,000"
     assert metrics["Chance your money lasts"] == "59.6%"
-    assert any("Things to watch" in m.value for m in at.markdown)
+    tabs = [t.label for t in at.tabs]
+    assert tabs[:2] == ["Chart", "What-if"] and tabs[2].startswith("Things to watch (")
     assert any("Move a slider" in i.value for i in at.info)
 
 
 def test_chat_runs_a_turn_and_shows_the_masked_question():
     at, fake = _main({"question": "my account is <US_BANK_NUMBER>, net worth?"})
     at.chat_input(key="chat_input").set_value("my account is 12345678901, net worth?").run()
+    assert len(fake.turns) == 1                                       # sent once
     assert fake.turns[0][0] == UID and fake.turns[0][2].startswith("my account is 1234")
     texts = [m.value for m in at.markdown]
     assert any("&lt;US_BANK_NUMBER&gt;" in t for t in texts)          # shown, not the number

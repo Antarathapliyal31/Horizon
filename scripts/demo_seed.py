@@ -28,8 +28,9 @@ How the dataset becomes a profile (every choice is a constant below):
   * Not in the dataset, so fixed defaults: names, 401(k) contribution and match,
     retirement spending goal (80% of current living expenses), 50% of the surplus
     saved, credit card rate and payoff.
-  * Not storable in our profile, so skipped: home and car values, HSA and 529
-    accounts, dependents (and a house goal when they already have a mortgage).
+  * Home value: the primary residence's estimated value (midpoint), if any.
+  * Not storable in our profile, so skipped: car values, HSA and 529 accounts,
+    dependents (and a house goal when they already have a mortgage).
 """
 from __future__ import annotations
 
@@ -251,12 +252,15 @@ def map_household(h: dict, names: list[str], current_year: int) -> HouseholdProf
     ]
     debts = _debts(h, current_year)
     risk = RISK_MAP.get((h.get("behavioral_profile") or {}).get("risk_tolerance_label"))
+    homes = [midpoint(r.get("estimated_value")) for r in h.get("assets", {}).get("real_estate", [])
+             if r.get("property_type") == "primary_residence"]
     base = HouseholdProfile(
         members=members, marital_status="married" if married else "single",
         accounts=accounts, contributions=contributions, debts=debts,
         goals=_goals(h, current_year, any(d.type == "mortgage" for d in debts)),
         risk_tolerance=risk,
         surplus_saved=SurplusSaved(pct=SURPLUS_SAVED_PCT, account="Brokerage"),
+        home_value=homes[0] if homes else None,
     )
 
     # Living expenses: match the dataset's exact savings rate in the first year.
@@ -284,6 +288,7 @@ def _summary(aid: str, p: HouseholdProfile) -> str:
              f"living expenses ${p.expenses[0].yearly_amount:,.0f}, "
              f"retirement goal ${p.retirement_spending_goal:,.0f}, risk {p.risk_tolerance}",
              f"  accounts ${sum(a.balance for a in p.accounts):,.0f} in {len(p.accounts)}, "
+             f"home ${p.home_value or 0:,.0f}, "
              f"debts ${sum(d.balance for d in p.debts or []):,.0f}: "
              + ", ".join(f"{d.name} ${d.balance:,.0f} @ {d.rate:.2%}, ${d.monthly_payment:,.0f}/mo"
                          for d in p.debts or []),

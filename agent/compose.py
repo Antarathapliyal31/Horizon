@@ -122,16 +122,18 @@ def assumption_line(a: dict) -> str:
 
 
 def assemble(sections: dict, assumptions: list[dict], tools_ran: list[str]) -> str:
-    """Fixed answer format: direct answer, meaning, assumptions, changes, warnings, disclaimer."""
+    """Fixed answer format: direct answer, meaning, changes, warnings, then the
+    assumptions and the disclaimer at the end, so the answer leads with what matters
+    (the chat shows the Assumptions folded; the stored text keeps everything)."""
     out = [sections.get("direct_answer", "")]
     if sections.get("what_it_means"):
         out.append("**What it means**\n" + sections["what_it_means"])
-    if assumptions:
-        out.append("**Assumptions**\n" + "\n".join(assumption_line(a) for a in assumptions))
     if sections.get("what_you_can_change"):
         out.append("**What you can change**\n" + sections["what_you_can_change"])
     if sections.get("warnings"):
         out.append("**Things to watch**\n" + sections["warnings"])
+    if assumptions:
+        out.append("**Assumptions**\n" + "\n".join(assumption_line(a) for a in assumptions))
     if tools_ran:
         disclaimer = DISCLAIMER + (" " + TAX_DISCLAIMER if "tax_strategies" in tools_ran else "")
         out.append("_" + disclaimer + "_")

@@ -103,3 +103,8 @@ tax_brackets:
 
 debts:
   high_interest_rate: 0.10     # plan_checker flags loans at or above this yearly rate
+
+goal_defaults:                 # pre-filled in the wizard for a house goal; the user can change them
+  down_payment_pct: 20
+  mortgage_rate_pct: 6.5
+  mortgage_term_years: 30

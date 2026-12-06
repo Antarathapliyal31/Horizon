@@ -42,12 +42,13 @@ SETTABLE: dict[str, str] = {
     "retirement_spending_goal": "money",
     "surplus_saved.pct": "percent",
     "risk_tolerance": "choice",
+    "home_value": "money",
     "debts.*.balance": "money",
     "debts.*.monthly_payment": "money",
     "debts.*.rate": "rate",                 # stored as a decimal, said as a percent
 }
 MONEY_FIELDS = {"annual_income", "bonus", "ss_estimate", "balance", "yearly_amount",
-                "retirement_spending_goal", "amount", "monthly_payment"}
+                "retirement_spending_goal", "amount", "monthly_payment", "home_value"}
 RATE_FIELDS = {"mortgage_rate", "rate"}     # decimals (0.065) said as percents ("6.5%")
 _LIST_KEYS = {"members": "name", "accounts": "name", "expenses": "name", "goals": "name",
               "contributions": "account", "debts": "name"}

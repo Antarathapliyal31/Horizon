@@ -70,7 +70,7 @@ class Plan(BaseModel):
 
 
 TOOL_DESCRIPTIONS = """\
-- balance_sheet: net worth today; accounts grouped into cash, taxable, pre-tax and Roth, minus debts (each loan's balance, rate, payment and payoff year).
+- balance_sheet: net worth today; accounts grouped into cash, taxable, pre-tax and Roth, plus the home's value if entered, minus debts (each loan's balance, rate, payment and payoff year).
 - cash_flow: year by year until retirement: income, taxes, expenses, goals, mortgage, \
 loan payments, surplus or shortage. Use for "can we afford X by year Y?" and budget questions.
 - retirement_projection: one average-returns path: balance at retirement, whether the money \
@@ -209,6 +209,7 @@ def household_brief(profile: HouseholdProfile) -> dict:
                   for g in profile.goals],
         "has_retirement_spending_goal": profile.retirement_spending_goal is not None,
         "risk_tolerance": profile.risk_tolerance,
+        "has_home_value": profile.home_value is not None,
         # null = debts never asked; [] = no debts
         "debts": (None if profile.debts is None
                   else [{"name": d.name, "type": d.type} for d in profile.debts]),

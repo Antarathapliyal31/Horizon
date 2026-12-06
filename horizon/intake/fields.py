@@ -16,16 +16,17 @@ build_profile() turns a complete set of answers into a validated HouseholdProfil
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Annotated, Any, Callable, Literal, Optional
 
 from pydantic import Field as PydField, TypeAdapter, ValidationError
 
 from config.loader import load_assumptions
 from models.profile import (
-    Account, Contribution, Debt, Expense, HouseholdProfile, Member, SurplusSaved,
+    Account, Contribution, Debt, Expense, Goal, HouseholdProfile, Member, SurplusSaved,
 )
 
-Kind = Literal["text", "int", "money", "percent", "choice"]
+Kind = Literal["text", "int", "year", "money", "percent", "choice"]
 
 
 class FieldError(ValueError):
@@ -48,6 +49,7 @@ class Field:
     help: str = ""                                  # small grey text under the box
     group: str = ""                                 # boxes with the same group share a row
     optional: bool = False                          # blank is a valid answer (saved as None)
+    default: Any = None                             # pre-filled in the box (user can change it)
 
     def validate(self, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -62,7 +64,7 @@ class Field:
             value = value.strip()
         if self.kind == "choice" and value not in {v for v, _ in self.options}:
             raise FieldError(self.hint)
-        if self.kind == "int" and isinstance(value, float):
+        if self.kind in ("int", "year") and isinstance(value, float):
             if not value.is_integer():
                 raise FieldError(self.hint)
             value = int(value)
@@ -94,6 +96,10 @@ class Page:
 
 def _has_debts(a: dict) -> bool:
     return a.get("has_debts") == "yes"
+
+
+def _has_goals(a: dict) -> bool:
+    return a.get("has_goals") == "yes"
 
 
 def _married(a: dict) -> bool:
@@ -134,6 +140,46 @@ def _ss_field(i: int) -> Field:
                  help="Shown on your statement at ssa.gov/myaccount. Leave blank if you're not "
                       "sure: Horizon will then assume none and flag it.",
                  optional=True)
+
+
+_GOAL_DEFAULTS = load_assumptions()["goal_defaults"]
+_year = TypeAdapter(Annotated[int, PydField(ge=1900, le=2150)])
+_term = _field_adapter(Goal, "mortgage_term_years")
+_down = _field_adapter(Goal, "down_payment_pct")
+_mortgage_rate_pct = TypeAdapter(Annotated[float, PydField(ge=0, le=20)])   # Goal: 0-0.20
+
+# (row id, goal type, name in the profile, label on the form)
+GOAL_TYPES = (("house", "house", "House", "Buying a home"),
+              ("college", "education", "College", "College"),
+              ("car", "car", "Car", "A car"))
+
+
+def _goal_fields() -> tuple[Field, ...]:
+    out = []
+    for gid, _, _, label in GOAL_TYPES:
+        out += [
+            Field(f"{gid}_amount", lambda a, l=label: f"{l}: cost in today's dollars", "money",
+                  "Please enter an amount of 0 or more.", _money, help="Enter 0 if none.",
+                  group=gid),
+            Field(f"{gid}_year", lambda a: "Year", "year",
+                  "Please enter the year, like 2030.", _year, group=gid, optional=True),
+        ]
+        if gid == "house":
+            out += [
+                Field("house_down_pct", lambda a: "Down payment (%)", "percent",
+                      "Please enter a percent between 0 and 100, like 20.", _down,
+                      group="house_loan", optional=True,
+                      default=_GOAL_DEFAULTS["down_payment_pct"]),
+                Field("house_rate", lambda a: "Mortgage rate (%)", "percent",
+                      "Please enter a yearly rate between 0 and 20, like 6.5.",
+                      _mortgage_rate_pct, group="house_loan", optional=True,
+                      default=_GOAL_DEFAULTS["mortgage_rate_pct"]),
+                Field("house_term", lambda a: "Mortgage length (years)", "int",
+                      "Please enter the loan length in years, like 30.", _term,
+                      group="house_loan", optional=True,
+                      default=_GOAL_DEFAULTS["mortgage_term_years"]),
+            ]
+    return tuple(out)
 
 
 def _debt_fields() -> tuple[Field, ...]:
@@ -205,6 +251,11 @@ PAGES: list[Page] = [
         Field("rent_monthly", lambda a: "Monthly rent", "money",
               "Please enter a monthly amount of 0 or more.", _money,
               help="Enter 0 if you own your home."),
+        Field("home_value", lambda a: "Home value, if you own one (optional)", "money",
+              "Please enter an amount of 0 or more, or leave it blank.", _money,
+              help="Roughly what it would sell for today. Counts in net worth only; "
+                   "Horizon never plans to sell it. Leave blank if you rent.",
+              optional=True),
         Field("other_expenses", lambda a: "Everything else you spend in a year", "money",
               "Please enter a yearly amount of 0 or more.", _money,
               help="Food, bills, transport, travel, and so on. Leave out loan payments: "
@@ -212,8 +263,12 @@ PAGES: list[Page] = [
         Field("has_debts", lambda a: "Do you have any loans or debts?", "choice",
               "Please choose Yes or No.", options=YES_NO,
               help="Mortgage, student loans, car loan, credit cards."),
+        Field("has_goals", lambda a: "Any big goals coming up?", "choice",
+              "Please choose Yes or No.", options=YES_NO,
+              help="Buying a home, college, a car. You can add more later in chat."),
     )),
     Page("debts", "Your debts", _debt_fields(), applies=_has_debts),
+    Page("goals", "Your goals", _goal_fields(), applies=_has_goals),
     Page("retirement", "Retirement goals", (
         Field("retirement_spending_goal",
               lambda a: "How much would you like to spend each year in retirement?", "money",
@@ -260,6 +315,41 @@ def debt_errors(answers: dict) -> dict[str, str]:
     return errors
 
 
+def goal_errors(answers: dict, current_year: int) -> dict[str, str]:
+    """Rules across the goal boxes (only once every required box has a value)."""
+    if not all(f"{gid}_amount" in answers for gid, *_ in GOAL_TYPES):
+        return {}
+    errors: dict[str, str] = {}
+    for gid, *_ in GOAL_TYPES:
+        if answers[f"{gid}_amount"] > 0:
+            year = answers.get(f"{gid}_year")
+            if year is None or year <= current_year:
+                errors[f"{gid}_year"] = f"Please enter a year after {current_year}."
+    if answers.get("house_amount", 0) > 0:
+        for fid in ("house_down_pct", "house_rate", "house_term"):
+            if answers.get(fid) is None:
+                errors[fid] = FIELD_BY_ID[fid].hint
+    if all(answers[f"{gid}_amount"] == 0 for gid, *_ in GOAL_TYPES):
+        errors["house_amount"] = "Please enter at least one goal, or go back and answer No."
+    return errors
+
+
+def goals_from_answers(answers: dict) -> list[Goal]:
+    if answers.get("has_goals") != "yes":
+        return []
+    goals = []
+    for gid, gtype, name, _ in GOAL_TYPES:
+        if answers.get(f"{gid}_amount", 0) > 0:
+            extra = {}
+            if gid == "house":
+                extra = {"down_payment_pct": answers["house_down_pct"],
+                         "mortgage_rate": answers["house_rate"] / 100,
+                         "mortgage_term_years": answers["house_term"]}
+            goals.append(Goal(name=name, type=gtype, target_year=answers[f"{gid}_year"],
+                              amount=answers[f"{gid}_amount"], **extra))
+    return goals
+
+
 def debts_from_answers(answers: dict) -> list[Debt]:
     """'No' -> []; 'Yes' -> one Debt per type with a balance above $0."""
     if answers.get("has_debts") != "yes":
@@ -284,6 +374,8 @@ def cross_field_errors(answers: dict) -> dict[str, str]:
         errors["m1_name"] = FIELD_BY_ID["m1_name"].hint
     if _has_debts(answers):
         errors.update(debt_errors(answers))
+    if _has_goals(answers):
+        errors.update(goal_errors(answers, datetime.now(timezone.utc).year))
     return errors
 
 
@@ -352,4 +444,6 @@ def build_profile(answers: dict, current_year: int) -> HouseholdProfile:
         risk_tolerance=answers["risk_tolerance"],
         surplus_saved=SurplusSaved(pct=answers["surplus_saved_pct"], account="Brokerage"),
         debts=debts_from_answers(answers),
+        goals=goals_from_answers(answers),
+        home_value=answers.get("home_value") or None,
     )

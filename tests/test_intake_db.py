@@ -67,7 +67,7 @@ def test_full_intake_saves_a_profile_through_rls(user2):
                        "m0_retirement_age": 65, "marital_status": "single"}),
         ("savings", {"cash_savings": 10000, "brokerage": 5000, "pretax_401k": 50000, "roth": 0}),
         ("k401", {"k401_employee_pct": 6, "k401_match_cap_pct": 4}),
-        ("spending", {"rent_monthly": 2000, "other_expenses": 20000, "has_debts": "no"}),
+        ("spending", {"rent_monthly": 2000, "other_expenses": 20000, "has_debts": "no", "has_goals": "no"}),
         ("retirement", {"retirement_spending_goal": 50000, "risk_tolerance": "balanced",
                         "surplus_saved_pct": 30}),
     ]

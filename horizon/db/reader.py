@@ -30,3 +30,14 @@ def load_recent_messages(client, user_id: str, thread_id: str, limit: int = 20) 
             .limit(limit)
             .execute())
     return list(reversed(resp.data or []))
+
+
+def load_profile_changes(client, user_id: str, limit: int = 20) -> list[dict]:
+    """The latest profile changes (wizard and chat), newest first. RLS: own rows only."""
+    resp = (client.table("profile_changes")
+            .select("created_at, source, field, old_value, new_value")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute())
+    return list(resp.data or [])

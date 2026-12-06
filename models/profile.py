@@ -188,6 +188,9 @@ class HouseholdProfile(BaseModel):
     # None = never asked (older profiles get one "Do you have any debts?" question);
     # [] = the household said it has no debts.
     debts: Optional[list[Debt]] = None
+    # What the home they live in would sell for today, if they own one. Counted in net
+    # worth only: it is never spent in the retirement math.
+    home_value: Optional[float] = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_structure(self) -> HouseholdProfile:

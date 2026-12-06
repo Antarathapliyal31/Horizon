@@ -114,7 +114,7 @@ def test_projection_question_runs_tools_and_writes_in_two_calls():
     a = out["answer"]
     assert a.startswith("Here's what I found.")
     assert "**Assumptions**" in a and "Stock return" in a and DISCLAIMER in a
-    assert a.index("**Assumptions**") < a.index("**What you can change**")
+    assert a.index("**What you can change**") < a.index("**Assumptions**") < a.index(DISCLAIMER)
 
 
 def test_llm_sees_compact_results_not_raw_arrays():

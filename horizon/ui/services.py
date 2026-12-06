@@ -34,6 +34,7 @@ class Services:
     apply_update: Callable[[str, Any], None]            # user_id, Proposal (after Confirm)
     trace_url: Callable[[Optional[str]], Optional[str]]
     current_year: int
+    load_changes: Callable[[str], list[dict]] = lambda uid: []   # user_id -> recent changes
 
 
 def new_thread_id() -> str:
@@ -45,7 +46,7 @@ def real_services() -> Services:
 
     from agent.graph import real_deps, run_turn
     from horizon.db import writer
-    from horizon.db.reader import load_recent_messages
+    from horizon.db.reader import load_profile_changes, load_recent_messages
     from horizon.intake.service import IntakeService
     from horizon.intake.updates import apply_update
 
@@ -101,4 +102,5 @@ def real_services() -> Services:
                                                         audit_fn=writer.write_audit_log),
         trace_url=trace_url,
         current_year=year,
+        load_changes=lambda uid: load_profile_changes(client, uid, limit=20),
     )

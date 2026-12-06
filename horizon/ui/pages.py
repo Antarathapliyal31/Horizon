@@ -25,6 +25,12 @@ WELCOME = ("Hi! I'm Horizon. Ask me anything about your plan, for example "
            "\"Are we on track?\", \"What's our net worth?\" or \"What if we spend $55K a year?\"")
 # While the profile is incomplete the chat still works: every message goes through the
 # guardrail (crisis and hardship replies), and planning questions get "finish your profile".
+# Clickable example questions under the welcome (plain questions: no numbers, so a click can
+# never propose a profile change by itself).
+SUGGESTIONS = ["Are we on track for retirement?", "What's our net worth?",
+               "How can we lower our taxes?", "What should we watch out for?"]
+GOAL_HINT = ("You can also tell me goals or changes, like \"We want to buy a $500K house in "
+             "2029\". You'll confirm before anything is saved.")
 ONBOARDING_WELCOME = ("Hi! I'm Horizon. Fill in your profile on the right so I can plan with "
                       "your real numbers. You can still write to me here at any time.")
 DISCLAIMER = ("Horizon is an educational planning tool, not a licensed financial advisor. "
@@ -130,6 +136,9 @@ def _field_widget(f, key: str):
         return st.selectbox(f.label, values, index=values.index(f.value) if f.value in values else None,
                             format_func=lambda v: labels[v], placeholder="Choose one", key=key,
                             help=help_text)
+    if f.kind == "year":
+        return st.number_input(f.label, value=int(f.value) if f.value is not None else None,
+                               min_value=1900, max_value=2150, step=1, key=key, help=help_text)
     if f.kind == "int":
         return st.number_input(f.label, value=int(f.value) if f.value is not None else None,
                                min_value=0, max_value=120, step=1, key=key, help=help_text)
@@ -213,6 +222,8 @@ def _sidebar(svc: Services, profile) -> None:
         st.caption(st.session_state.get("email", ""))
         if profile is not None:
             st.write(" and ".join(m.name for m in profile.members))
+            _suggestions()
+        st.divider()
         if st.button("New chat", key="new_chat", **_wide(st.button)):
             st.session_state["thread_id"] = new_thread_id()
             for k in ("history", "details", "pending"):
@@ -243,7 +254,7 @@ def render_chat(svc: Services, user_id: str, welcome: str = WELCOME) -> None:
         if not history:
             st.chat_message("assistant").markdown(show(welcome))
         for m in history:
-            st.chat_message(m["role"]).markdown(show(m["content"]))
+            _message(m["role"], m["content"])
         if st.session_state.get("details"):
             _details(st.session_state["details"])
         _pending_update(svc, user_id)
@@ -252,7 +263,7 @@ def render_chat(svc: Services, user_id: str, welcome: str = WELCOME) -> None:
     message = typed or st.session_state.pop("queued_question", None)
     if message:
         with box:
-            st.chat_message("user").markdown(show(message))
+            st.chat_message("user").markdown(show(_masked(message)))
             with st.chat_message("assistant"):
                 # Live progress instead of a silent spinner: one line per finished step.
                 status = st.status("Working on your question...", expanded=True)
@@ -271,6 +282,49 @@ def render_chat(svc: Services, user_id: str, welcome: str = WELCOME) -> None:
         if out.get("pending_update") is not None:
             st.session_state["pending"] = out["pending_update"]
         st.rerun()
+
+
+def _masked(text: str) -> str:
+    """The live copy of the question shown while the turn runs: masked the same way the
+    guardrail masks it, so an account number never appears on screen, even for a second."""
+    try:
+        from horizon.guardrail.pii import mask_pii
+        return mask_pii(text).text
+    except Exception:
+        return "(your message)"
+
+
+def _message(role: str, content: str) -> None:
+    """One chat message. In answers, the Assumptions section is folded into a small
+    expander (the full text is what was saved and checked)."""
+    with st.chat_message(role):
+        before, assumptions, after = (logic.split_assumptions(content) if role == "assistant"
+                                      else (content, "", ""))
+        st.markdown(show(before))
+        if assumptions:
+            with st.expander("Assumptions"):
+                st.markdown(show(assumptions))
+        if after:
+            st.markdown(show(after))
+
+
+def _quiet_button_type() -> str:
+    """'tertiary' (text-only, no box) where this Streamlit version has it, else 'secondary'."""
+    import inspect
+    ann = str(inspect.signature(st.button).parameters["type"].annotation)
+    return "tertiary" if "tertiary" in ann else "secondary"
+
+
+def _suggestions() -> None:
+    """Sidebar: 'Try asking' with plain one-line questions, always visible, no clutter."""
+    st.markdown("**Try asking**")
+    kind = _quiet_button_type()
+    for i, q in enumerate(SUGGESTIONS):
+        if st.button(f"› {q}", key=f"suggest-{i}", type=kind):
+            st.session_state["queued_question"] = q
+            st.session_state["view"] = None          # from the profile page, go back to chat
+            st.rerun()
+    st.caption(show(GOAL_HINT))
 
 
 def _details(out: dict) -> None:
@@ -340,66 +394,110 @@ def _fan_chart(mc: dict, today: bool) -> None:
     outer = base.mark_area(opacity=0.2).encode(y=alt.Y("p10:Q", axis=money), y2="p90:Q")
     inner = base.mark_area(opacity=0.4).encode(y="p30:Q", y2="p70:Q")
     median = base.mark_line(strokeWidth=2).encode(y="p50:Q")
-    st.altair_chart((outer + inner + median).properties(height=240), **_wide(st.altair_chart))
+    st.altair_chart((outer + inner + median).properties(height=220), **_wide(st.altair_chart))
     st.caption("All accounts added together, across 1,000 simulated markets. Middle line: "
                "the typical path. Dark band: 30th-70th percentile. Light band: 10th-90th "
                "percentile.")
 
 
 def render_dashboard(svc: Services, profile) -> None:
+    """Metrics on top, then tabs (Chart | What-if | Things to watch), so the column stays
+    short: only one section shows at a time."""
     st.subheader("Your plan")
     base = _baseline(svc, profile)
-    top, chart = st.container(), st.container()
-    mc, proj = base.get("monte_carlo"), base.get("retirement_projection")
+    mc = base.get("monte_carlo")
+    findings = base["plan_checker"]["findings"]
+    bs = base["balance_sheet"]
+    top = st.container()
+
+    names = (["Chart", "What-if"] if mc is not None else []) + \
+        [f"Things to watch ({len(findings)})"]
+    tabs = dict(zip(names, st.tabs(names)))
 
     scenario = None
     if mc is not None:
-        with st.expander("Try a what-if", expanded=True):
+        with tabs["What-if"]:            # first, so the metric and chart can show the change
             scenario = _sliders(svc, profile, base)
-
     shown_mc = scenario["monte_carlo"] if scenario and scenario["changes"] else mc
+
     with top:
         c1, c2 = st.columns(2)
-        bs = base["balance_sheet"]
         # Savings, not net worth, as the headline: the chart starts from it, and a
         # homeowner's net worth can look negative because home value isn't tracked.
         c1.metric("Savings and investments", f"${bs['total_assets']:,.0f}",
-                  help="Cash, investments and retirement accounts. Home and car values "
-                       "aren't included.")
+                  help="Cash, investments and retirement accounts: the money your plan can "
+                       "spend. Your home is counted in net worth, below.")
         if mc is not None:
             before = mc["success_rate"] * 100
             after = shown_mc["success_rate"] * 100
             c2.metric("Chance your money lasts", f"{after:.1f}%",
                       delta=f"{after - before:+.1f} pts vs your plan" if shown_mc is not mc else None)
-    if bs["total_liabilities"] > 0:
-        top.caption(show(f"Debts: ${bs['total_liabilities']:,.0f} · Net worth after debts: "
-                         f"${bs['net_worth']:,.0f} (home and car values not included)"))
-    with chart:
-        if mc is not None:
+        if bs["total_liabilities"] > 0 or bs["home_value"] > 0:
+            st.caption(show(logic.net_worth_line(bs)))
+
+    if mc is not None:
+        with tabs["Chart"]:
             today = st.toggle("Show in today's dollars", value=True, key="today_dollars")
             _fan_chart(shown_mc, today)
+            with st.expander("Assumptions"):
+                for a in merged_assumptions(base):
+                    st.markdown(show(f"- {a['name']}: {a['value']} ({a['label']})"))
 
-    findings = base["plan_checker"]["findings"]
-    if findings:
-        st.markdown("**Things to watch**")
+    with tabs[names[-1]]:
+        if not findings:
+            st.markdown("Nothing to flag right now.")
         for f in findings:
             st.markdown(f"{SEVERITY.get(f['severity'], '')} {show(f['message'])}")
-    with st.expander("Assumptions"):
-        for a in merged_assumptions(base):
-            st.markdown(show(f"- {a['name']}: {a['value']} ({a['label']})"))
+        if mc is None:
+            with st.expander("Assumptions"):
+                for a in merged_assumptions(base):
+                    st.markdown(show(f"- {a['name']}: {a['value']} ({a['label']})"))
     st.caption(DISCLAIMER)
+
+
+def _pdf_button(svc: Services, profile) -> None:
+    """Download my plan (PDF): built by code from the same numbers as the dashboard,
+    cached per profile so it isn't rebuilt on every click."""
+    from datetime import date
+    key = profile.model_dump_json()
+    cached = st.session_state.get("plan_pdf")
+    if not cached or cached[0] != key:
+        try:
+            from horizon.ui.report import build_plan_pdf
+            pdf = build_plan_pdf(profile, _baseline(svc, profile), svc.current_year)
+        except Exception:
+            st.caption("The PDF couldn't be created right now.")
+            return
+        cached = (key, pdf)
+        st.session_state["plan_pdf"] = cached
+    st.download_button("Download my plan (PDF)", data=cached[1], type="primary",
+                       file_name=f"horizon-plan-{date.today():%Y-%m-%d}.pdf",
+                       mime="application/pdf", key="plan_pdf_download")
 
 
 def render_profile_page(svc: Services, profile) -> None:
     """Its own page (opened from the sidebar), read-only: what Horizon knows.
     Changes go through chat (validated, then Confirm)."""
     st.title("Your profile")
+    _pdf_button(svc, profile)
     st.caption("What Horizon uses for every answer. To change something, tell Horizon in chat, "
                "for example \"my salary is now $90K\" or \"I paid off my car loan\". You'll "
                "confirm before it's saved.")
     for title, rows in logic.profile_tables(profile, svc.current_year).items():
         st.subheader(title)
         st.dataframe(pd.DataFrame(rows).astype(str), hide_index=True, **_wide(st.dataframe))
+    st.subheader("Recent changes")
+    try:
+        changes = svc.load_changes(st.session_state.get("user_id", ""))
+    except Exception:
+        changes = None
+    if changes is None:
+        st.caption("Couldn't load the change history right now.")
+    elif not changes:
+        st.caption("No changes recorded yet.")
+    else:
+        st.dataframe(pd.DataFrame(logic.change_rows(changes)).astype(str), hide_index=True,
+                     **_wide(st.dataframe))
     if st.button("Back to chat", key="profile_back"):
         st.session_state["view"] = None
         st.rerun()
